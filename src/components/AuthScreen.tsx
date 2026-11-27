@@ -25,15 +25,30 @@ export const AuthScreen: React.FC = () => {
 
   return (
     <div className="min-h-screen flex flex-col justify-between bg-[#F1F5F2] dark:bg-[#080B09] text-[#18211B] dark:text-[#F2F5F2] px-4 py-6 sm:px-8">
-      <div className="flex items-center justify-between max-w-5xl w-full mx-auto">
-        <div className="flex items-center gap-3">
+      <header className="flex items-center justify-between max-w-5xl w-full mx-auto">
+        <a href="#top" className="flex items-center gap-3">
           <img
             src={LOGO_URL}
             alt="TemPad logo"
+            width={36}
+            height={36}
+            decoding="async"
             className="h-9 w-9 rounded-xl object-contain"
           />
           <span className="font-display text-lg font-bold tracking-tight">TemPad</span>
-        </div>
+        </a>
+
+        <nav aria-label="Landing sections" className="hidden sm:flex items-center gap-5 text-xs font-medium text-[#65716A] dark:text-[#A5ADA7]">
+          <a href="#features" className="hover:text-[#18211B] dark:hover:text-[#F2F5F2] transition">
+            Features
+          </a>
+          <a href="#workflow" className="hover:text-[#18211B] dark:hover:text-[#F2F5F2] transition">
+            Workflow
+          </a>
+          <a href="#faq" className="hover:text-[#18211B] dark:hover:text-[#F2F5F2] transition">
+            FAQ
+          </a>
+        </nav>
 
         <div className="flex items-center gap-1 rounded-lg bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] p-1">
           {(
@@ -63,57 +78,195 @@ export const AuthScreen: React.FC = () => {
             );
           })}
         </div>
-      </div>
+      </header>
 
-      <main className="my-auto flex items-center justify-center py-10">
-        <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] p-7 sm:p-9 shadow-sm">
-          <div className="flex flex-col items-center text-center">
-            <img
-              src={LOGO_URL}
-              alt="TemPad"
-              className="h-20 w-20 rounded-2xl object-contain shadow-md"
-            />
-            <h1 className="mt-5 font-display text-2xl sm:text-3xl font-bold tracking-tight">
-              Welcome to TemPad
-            </h1>
-            <p className="mt-2 text-sm text-[#65716A] dark:text-[#A5ADA7] max-w-xs leading-relaxed">
-              Your work. Your clients. Your space. Organize creative projects, deadlines, reminders, and notes across every device.
-            </p>
-          </div>
-
-          {errorMsg && (
-            <div className="mt-5 rounded-lg bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-red-600 dark:text-red-400">
-              {errorMsg}
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={handleSignIn}
-            disabled={signingIn}
-            className="mt-7 w-full flex items-center justify-center gap-3 rounded-xl bg-[#299E49] dark:bg-[#62E66B] px-5 py-3 text-sm font-semibold text-white dark:text-[#080B09] hover:opacity-95 active:scale-[0.99] transition disabled:opacity-60 cursor-pointer"
-          >
-            <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                fill="currentColor"
-                d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27 3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10 5.35 0 9.25-3.67 9.25-9.09 0-1.15-.15-1.81-.15-1.81Z"
+      <main id="top" className="max-w-5xl w-full mx-auto flex-1 flex flex-col">
+        {/* Hero Sign-In Card (Above the Fold) */}
+        <section
+          aria-labelledby="hero-heading"
+          className="min-h-[calc(100vh-9rem)] flex items-center justify-center py-8"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] p-7 sm:p-9 shadow-sm">
+            <div className="flex flex-col items-center text-center">
+              <img
+                src={LOGO_URL}
+                alt="TemPad – Client & Project Workspace icon"
+                width={80}
+                height={80}
+                decoding="async"
+                className="h-20 w-20 rounded-2xl object-contain shadow-md"
               />
-            </svg>
-            <span>{signingIn ? 'Connecting to Google...' : 'Continue with Google'}</span>
-            {!signingIn && <ArrowRight className="h-4 w-4" />}
-          </button>
+              <h1 id="hero-heading" className="mt-5 font-display text-2xl sm:text-3xl font-bold tracking-tight">
+                Welcome to TemPad
+              </h1>
+              <p className="mt-2 text-sm text-[#65716A] dark:text-[#A5ADA7] max-w-xs leading-relaxed">
+                Your work. Your clients. Your space. Organize creative projects, deadlines, reminders, and notes across every device.
+              </p>
+            </div>
 
-          <div className="mt-6 pt-5 border-t border-[#DCE3DE] dark:border-[#343B36] flex items-start gap-2.5 text-xs text-[#65716A] dark:text-[#737D76]">
-            <ShieldCheck className="h-4 w-4 shrink-0 text-[#299E49] dark:text-[#62E66B] mt-0.5" />
-            <p className="leading-relaxed">
-              Private workspace isolation. Your clients, jobs, notes, and payment records are linked exclusively to your authenticated Google account and synced securely via Cloud Firestore.
+            {errorMsg && (
+              <div className="mt-5 rounded-lg bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-red-600 dark:text-red-400">
+                {errorMsg}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleSignIn}
+              disabled={signingIn}
+              className="mt-7 w-full flex items-center justify-center gap-3 rounded-xl bg-[#299E49] dark:bg-[#62E66B] px-5 py-3 text-sm font-semibold text-white dark:text-[#080B09] hover:opacity-95 active:scale-[0.99] transition disabled:opacity-60 cursor-pointer"
+            >
+              <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="currentColor"
+                  d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27 3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10 5.35 0 9.25-3.67 9.25-9.09 0-1.15-.15-1.81-.15-1.81Z"
+                />
+              </svg>
+              <span>{signingIn ? 'Connecting to Google...' : 'Continue with Google'}</span>
+              {!signingIn && <ArrowRight className="h-4 w-4" />}
+            </button>
+
+            <div className="mt-6 pt-5 border-t border-[#DCE3DE] dark:border-[#343B36] flex items-start gap-2.5 text-xs text-[#65716A] dark:text-[#737D76]">
+              <ShieldCheck className="h-4 w-4 shrink-0 text-[#299E49] dark:text-[#62E66B] mt-0.5" />
+              <p className="leading-relaxed">
+                Private workspace isolation. Your clients, jobs, notes, and payment records are linked exclusively to your authenticated Google account and synced securely via Cloud Firestore.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        {/* Below-the-Fold SEO Overview for Discoverability */}
+        <section id="features" aria-labelledby="features-heading" className="py-10 border-t border-[#DCE3DE]/70 dark:border-[#343B36]/70 space-y-6">
+          <div className="max-w-2xl">
+            <h2 id="features-heading" className="font-display text-xl font-bold tracking-tight">
+              Built for Creative Professionals &amp; Freelancers
+            </h2>
+            <p className="mt-1.5 text-sm text-[#65716A] dark:text-[#A5ADA7]">
+              TemPad replaces scattered spreadsheets and chat threads with a focused client workspace for logo designers, studios, developers, and independent creators.
             </p>
           </div>
-        </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {[
+              {
+                title: 'Client & Job Workspaces',
+                body: 'Track client briefs, priority levels, deadlines, direct call/email/WhatsApp shortcuts, and reference links in one organized card.',
+              },
+              {
+                title: 'Task Checklists & Progress',
+                body: 'Break creative projects into reorderable milestone steps or apply the built-in 10-step branding workflow checklist.',
+              },
+              {
+                title: 'Payment & Balance Tracking',
+                body: 'Record quoted prices, agreed amounts, deposits paid, and outstanding balances across NGN, USD, GBP, EUR, and more.',
+              },
+              {
+                title: 'Smart Reminders & Quiet Hours',
+                body: 'Schedule client follow-ups and payment reminders with repeating intervals, flexible snooze presets, and quiet-hour muting.',
+              },
+              {
+                title: 'Sticky Notes & Quick Tasks',
+                body: 'Capture brand hex codes, revision feedback, and standalone daily tasks, then promote any note or task directly into a client job.',
+              },
+              {
+                title: 'Offline PWA & Multi-Device Sync',
+                body: 'Work reliably offline with local IndexedDB persistence and install TemPad on Windows, macOS, Android, or iOS.',
+              },
+            ].map((item) => (
+              <article
+                key={item.title}
+                className="rounded-2xl bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] p-5 space-y-1.5"
+              >
+                <h3 className="font-display text-sm font-bold text-[#18211B] dark:text-[#F2F5F2]">
+                  {item.title}
+                </h3>
+                <p className="text-xs text-[#65716A] dark:text-[#A5ADA7] leading-relaxed">
+                  {item.body}
+                </p>
+              </article>
+            ))}
+          </div>
+        </section>
+
+        <section id="workflow" aria-labelledby="workflow-heading" className="py-10 border-t border-[#DCE3DE]/70 dark:border-[#343B36]/70 space-y-4">
+          <h2 id="workflow-heading" className="font-display text-xl font-bold tracking-tight">
+            How TemPad Keeps Projects Moving
+          </h2>
+          <ol className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {[
+              {
+                step: '01',
+                title: 'Capture in Seconds',
+                text: 'Add a new client job with just a name, or jot down a quick task or sticky note using the quick-capture button.',
+              },
+              {
+                step: '02',
+                title: 'Track Milestones & Payments',
+                text: 'Check off deliverables, save project notes, attach reference links, and monitor remaining client balances.',
+              },
+              {
+                step: '03',
+                title: 'Sync & Back Up Everywhere',
+                text: 'Switch seamlessly between desktop and phone with Cloud Firestore sync and one-click JSON backup exports.',
+              },
+            ].map((w) => (
+              <li
+                key={w.step}
+                className="rounded-2xl bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] p-5 space-y-1.5"
+              >
+                <span className="font-mono-num text-xs font-semibold text-[#299E49] dark:text-[#62E66B]">
+                  STEP {w.step}
+                </span>
+                <h3 className="font-display text-sm font-bold">{w.title}</h3>
+                <p className="text-xs text-[#65716A] dark:text-[#A5ADA7] leading-relaxed">{w.text}</p>
+              </li>
+            ))}
+          </ol>
+        </section>
+
+        <section id="faq" aria-labelledby="faq-heading" className="py-10 border-t border-[#DCE3DE]/70 dark:border-[#343B36]/70 space-y-4">
+          <h2 id="faq-heading" className="font-display text-xl font-bold tracking-tight">
+            Frequently Asked Questions
+          </h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {[
+              {
+                q: 'What is TemPad used for?',
+                a: 'TemPad is a personal client management and creative project workspace where designers, freelancers, and studios organize client jobs, checklists, deadlines, reminders, sticky notes, and payment balances.',
+              },
+              {
+                q: 'Does TemPad work offline and sync across devices?',
+                a: 'Yes. TemPad stores updates locally via IndexedDB when offline and automatically synchronizes your workspace across desktop and mobile devices signed into your Google account.',
+              },
+              {
+                q: 'Can I install TemPad as a desktop or mobile app?',
+                a: 'Yes. TemPad is an installable Progressive Web App (PWA) for Windows, macOS, Android, and iOS with standalone launch and offline access.',
+              },
+              {
+                q: 'How is my client and project data kept private?',
+                a: 'Every client job, checklist, note, reminder, and payment record is strictly isolated to your authenticated Google UID through Cloud Firestore security rules.',
+              },
+            ].map((faq) => (
+              <article
+                key={faq.q}
+                className="rounded-2xl bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] p-5 space-y-1.5"
+              >
+                <h3 className="font-display text-sm font-bold">{faq.q}</h3>
+                <p className="text-xs text-[#65716A] dark:text-[#A5ADA7] leading-relaxed">{faq.a}</p>
+              </article>
+            ))}
+          </div>
+        </section>
       </main>
 
-      <footer className="text-center text-xs text-[#929D95] dark:text-[#737D76]">
-        TemPad Personal Creative Workspace
+      <footer className="max-w-5xl w-full mx-auto pt-6 border-t border-[#DCE3DE]/70 dark:border-[#343B36]/70 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[#929D95] dark:text-[#737D76]">
+        <span>TemPad — Personal Client &amp; Project Workspace</span>
+        <div className="flex items-center gap-4">
+          <a href="#features" className="hover:text-[#18211B] dark:hover:text-[#F2F5F2]">Features</a>
+          <a href="#workflow" className="hover:text-[#18211B] dark:hover:text-[#F2F5F2]">Workflow</a>
+          <a href="#faq" className="hover:text-[#18211B] dark:hover:text-[#F2F5F2]">FAQ</a>
+          <a href="/sitemap.xml" className="hover:text-[#18211B] dark:hover:text-[#F2F5F2]">Sitemap</a>
+        </div>
       </footer>
     </div>
   );

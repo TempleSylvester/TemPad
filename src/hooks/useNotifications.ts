@@ -13,12 +13,16 @@ function loadLocalSettings(): LocalNotificationSettings {
   try {
     const raw = localStorage.getItem(LOCAL_NOTIF_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw);
-      return {
-        notificationsEnabled: parsed.notificationsEnabled ?? true,
-        soundEnabled: parsed.soundEnabled ?? true,
-        vibrationEnabled: parsed.vibrationEnabled ?? true,
-      };
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object') {
+        return {
+          notificationsEnabled:
+            typeof parsed.notificationsEnabled === 'boolean' ? parsed.notificationsEnabled : true,
+          soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : true,
+          vibrationEnabled:
+            typeof parsed.vibrationEnabled === 'boolean' ? parsed.vibrationEnabled : true,
+        };
+      }
     }
   } catch {
     // ignore

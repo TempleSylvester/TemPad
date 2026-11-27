@@ -202,14 +202,94 @@ export function getDeviceInfo(): {
   return { deviceId, deviceName, deviceType, browser, os };
 }
 
-export function sanitizeUrl(url: string): string {
-  const trimmed = url.trim();
-  if (!trimmed) return '';
-  if (/^(https?:\/\/|mailto:|tel:)/i.test(trimmed)) return trimmed;
-  return `https://${trimmed}`;
+export function isValidDocId(id: unknown): id is string {
+  return typeof id === 'string' && id.length >= 1 && id.length <= 128 && /^[a-zA-Z0-9_\-]+$/.test(id);
 }
 
-export function formatWhatsAppLink(phoneOrHandle: string): string {
-  const digits = phoneOrHandle.replace(/[^\d+]/g, '').replace(/^\+/, '');
-  return digits ? `https://wa.me/${digits}` : '';
+export function sanitizeHttpUrl(url: unknown): string {
+  if (typeof url !== 'string') return '';
+  const cleaned = url.replace(/[\u0000-\u001F\u007F]/g, '').trim();
+  if (!cleaned) return '';
+
+  // Reject any explicit scheme other than http:// or https://
+  const schemeMatch = cleaned.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/);
+  if (schemeMatch && !/^https?$/i.test(schemeMatch[1])) {
+    return '';
+  }
+
+  const candidate = schemeMatch ? cleaned : `https://${cleaned}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return '';
+    }
+    if (parsed.username || parsed.password) {
+      return '';
+    }
+    if (!parsed.hostname || !parsed.hostname.includes('.')) {
+      // Allow localhost for local development links only
+      if (parsed.hostname !== 'localhost') return '';
+    }
+    return parsed.toString();
+  } catch {
+    return '';
+  }
 }
+
+export function sanitizeUrl(url: unknown): string {
+  return sanitizeHttpUrl(url);
+}
+
+export const SAFE_RASTER_IMAGE_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'image/gif',
+]);
+
+export function sanitizeImageDataUrl(url: unknown): string {
+  if (typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.length > 250000) return '';
+  if (!/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return '';
+  }
+  return trimmed;
+}
+
+export function sanitizePhoneHref(phone: unknown): string {
+  if (typeof phone !== 'string') return '';
+  const cleaned = phone.replace(/[^\d+]/g, '');
+  const normalized = cleaned.startsWith('+')
+    ? `+${cleaned.slice(1).replace(/\+/g, '')}`
+    : cleaned.replace(/\+/g, '');
+  const digitsOnly = normalized.replace(/\D/g, '');
+  if (digitsOnly.length < 3 || digitsOnly.length > 20) return '';
+  return `tel:${normalized}`;
+}
+
+export function sanitizeEmailHref(email: unknown): string {
+  if (typeof email !== 'string') return '';
+  const trimmed = email.replace(/[\u0000-\u001F\u007F]/g, '').trim();
+  if (!trimmed || trimmed.length > 160) return '';
+  if (!/^[^\s@?&#<>]+@[^\s@?&#<>]+\.[^\s@?&#<>]+$/.test(trimmed)) return '';
+  return `mailto:${trimmed}`;
+}
+
+export function formatWhatsAppLink(phoneOrHandle: unknown): string {
+  if (typeof phoneOrHandle !== 'string') return '';
+  const digits = phoneOrHandle.replace(/[^\d+]/g, '').replace(/\+/g, '');
+  if (digits.length < 5 || digits.length > 20) return '';
+  return `https://wa.me/${digits}`;
+}
+
+export function safeParseJson<T = unknown>(jsonText: string): T {
+  return JSON.parse(jsonText, (key, value) => {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      return undefined;
+    }
+    return value;
+  }) as T;
+}
+

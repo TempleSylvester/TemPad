@@ -22,6 +22,8 @@ import {
   formatWhatsAppLink,
   getDeadlineIndicator,
   priorityRank,
+  sanitizeEmailHref,
+  sanitizePhoneHref,
 } from '../utils/formatters';
 
 interface ContextPanelProps {
@@ -113,44 +115,50 @@ export const ContextPanel: React.FC<ContextPanelProps> = ({
             </section>
 
             {/* Quick Contact Shortcuts */}
-            {(selectedJob.clientPhone || selectedJob.clientEmail || selectedJob.whatsapp) && (
-              <section className="space-y-2">
-                <p className="text-[11px] font-medium text-[#65716A] dark:text-[#737D76]">
-                  Client Shortcuts
-                </p>
-                <div className="grid grid-cols-3 gap-2">
-                  {selectedJob.clientPhone && (
-                    <a
-                      href={`tel:${selectedJob.clientPhone}`}
-                      className="flex flex-col items-center justify-center gap-1 rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] p-2.5 text-[11px] font-medium text-[#18211B] dark:text-[#F2F5F2] hover:border-[#299E49] dark:hover:border-[#62E66B] transition"
-                    >
-                      <Phone className="h-3.5 w-3.5 text-[#299E49] dark:text-[#62E66B]" />
-                      Call
-                    </a>
-                  )}
-                  {selectedJob.clientEmail && (
-                    <a
-                      href={`mailto:${selectedJob.clientEmail}`}
-                      className="flex flex-col items-center justify-center gap-1 rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] p-2.5 text-[11px] font-medium text-[#18211B] dark:text-[#F2F5F2] hover:border-[#299E49] dark:hover:border-[#62E66B] transition"
-                    >
-                      <Mail className="h-3.5 w-3.5 text-[#299E49] dark:text-[#62E66B]" />
-                      Email
-                    </a>
-                  )}
-                  {selectedJob.whatsapp && (
-                    <a
-                      href={formatWhatsAppLink(selectedJob.whatsapp)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex flex-col items-center justify-center gap-1 rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] p-2.5 text-[11px] font-medium text-[#18211B] dark:text-[#F2F5F2] hover:border-[#299E49] dark:hover:border-[#62E66B] transition"
-                    >
-                      <MessageCircle className="h-3.5 w-3.5 text-[#299E49] dark:text-[#62E66B]" />
-                      WhatsApp
-                    </a>
-                  )}
-                </div>
-              </section>
-            )}
+            {(() => {
+              const phoneHref = sanitizePhoneHref(selectedJob.clientPhone);
+              const emailHref = sanitizeEmailHref(selectedJob.clientEmail);
+              const waHref = formatWhatsAppLink(selectedJob.whatsapp);
+              if (!phoneHref && !emailHref && !waHref) return null;
+              return (
+                <section className="space-y-2">
+                  <p className="text-[11px] font-medium text-[#65716A] dark:text-[#737D76]">
+                    Client Shortcuts
+                  </p>
+                  <div className="grid grid-cols-3 gap-2">
+                    {phoneHref && (
+                      <a
+                        href={phoneHref}
+                        className="flex flex-col items-center justify-center gap-1 rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] p-2.5 text-[11px] font-medium text-[#18211B] dark:text-[#F2F5F2] hover:border-[#299E49] dark:hover:border-[#62E66B] transition"
+                      >
+                        <Phone className="h-3.5 w-3.5 text-[#299E49] dark:text-[#62E66B]" />
+                        Call
+                      </a>
+                    )}
+                    {emailHref && (
+                      <a
+                        href={emailHref}
+                        className="flex flex-col items-center justify-center gap-1 rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] p-2.5 text-[11px] font-medium text-[#18211B] dark:text-[#F2F5F2] hover:border-[#299E49] dark:hover:border-[#62E66B] transition"
+                      >
+                        <Mail className="h-3.5 w-3.5 text-[#299E49] dark:text-[#62E66B]" />
+                        Email
+                      </a>
+                    )}
+                    {waHref && (
+                      <a
+                        href={waHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex flex-col items-center justify-center gap-1 rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] p-2.5 text-[11px] font-medium text-[#18211B] dark:text-[#F2F5F2] hover:border-[#299E49] dark:hover:border-[#62E66B] transition"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5 text-[#299E49] dark:text-[#62E66B]" />
+                        WhatsApp
+                      </a>
+                    )}
+                  </div>
+                </section>
+              );
+            })()}
 
             {/* Payment Snapshot */}
             <section className="space-y-2">

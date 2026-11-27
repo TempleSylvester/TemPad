@@ -32,7 +32,7 @@ import {
   type ThemeMode,
   type TimeFormatOption,
 } from '../types/tempad';
-import { formatDateTimeValue, getDeviceInfo } from '../utils/formatters';
+import { formatDateTimeValue, getDeviceInfo, safeParseJson, sanitizeHttpUrl } from '../utils/formatters';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { ConfirmDialog } from './ConfirmDialog';
 
@@ -72,11 +72,21 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!displayName.trim()) return;
+    const rawPhoto = photoURL.trim();
+    const safePhoto = rawPhoto ? sanitizeHttpUrl(rawPhoto) : '';
+    if (rawPhoto && !safePhoto) {
+      showToast({
+        type: 'error',
+        title: 'Invalid image URL',
+        description: 'Profile picture URL must be a valid https:// or http:// address.',
+      });
+      return;
+    }
     setSavingProfile(true);
     try {
       await updateProfile({
         displayName: displayName.trim(),
-        photoURL: photoURL.trim(),
+        photoURL: safePhoto,
       });
     } finally {
       setSavingProfile(false);
@@ -110,10 +120,19 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
   const handleFileChosen = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      showToast({
+        type: 'error',
+        title: 'Backup file too large',
+        description: 'Backup files must be under 5 MB.',
+      });
+      e.target.value = '';
+      return;
+    }
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text);
-      if (!parsed || parsed.app !== 'TemPad' || !Array.isArray(parsed.jobs)) {
+      const parsed = safeParseJson<Record<string, unknown>>(text);
+      if (!parsed || typeof parsed !== 'object' || parsed.app !== 'TemPad' || !Array.isArray(parsed.jobs)) {
         showToast({
           type: 'error',
           title: 'Invalid backup file',

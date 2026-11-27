@@ -20,28 +20,225 @@ import {
 } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase/config';
 import {
+  CURRENCIES,
   DEFAULT_NAV_ORDER,
   DEFAULT_PREFERENCES,
+  JOB_PRIORITIES,
+  JOB_STATUSES,
+  PAYMENT_STATUSES,
   type ActivityEntry,
   type AppView,
+  type AttachmentMeta,
+  type ChecklistItem,
   type ConnectedDevice,
+  type CurrencyCode,
+  type DateFormatOption,
   type Job,
+  type JobPayment,
   type JobPriority,
+  type JobSortOption,
   type JobStatus,
+  type NavSectionId,
+  type PaymentStatus,
   type QuickTask,
+  type ReferenceLink,
   type Reminder,
   type StickyColor,
   type StickyNote,
+  type ThemeMode,
+  type TimeFormatOption,
   type ToastMessage,
   type UserPreferences,
   type UserProfile,
 } from '../types/tempad';
-import { clampString, generateId, getDeviceInfo, toTimestampMs } from '../utils/formatters';
+import {
+  clampString,
+  generateId,
+  getDeviceInfo,
+  isValidDocId,
+  safeParseJson,
+  sanitizeHttpUrl,
+  sanitizeImageDataUrl,
+  toTimestampMs,
+} from '../utils/formatters';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { getInitialLocalTheme, useThemeEffect } from '../hooks/useTheme';
 import { useReminderNotifications, type LocalNotificationSettings } from '../hooks/useNotifications';
 
 export type SyncStatus = 'online-synced' | 'syncing' | 'offline' | 'error';
+
+const ALLOWED_STICKY_COLORS: StickyColor[] = ['yellow', 'blue', 'green', 'pink', 'lavender', 'cream'];
+const ALLOWED_THEMES: ThemeMode[] = ['dark', 'light', 'system'];
+const ALLOWED_DATE_FORMATS: DateFormatOption[] = ['DD/MM/YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD'];
+const ALLOWED_TIME_FORMATS: TimeFormatOption[] = ['12h', '24h'];
+const ALLOWED_JOB_VIEWS: ('list' | 'grid')[] = ['list', 'grid'];
+const ALLOWED_SORTS: JobSortOption[] = ['recent', 'deadline', 'priority', 'client', 'updated'];
+const ALLOWED_CURRENCIES = new Set<CurrencyCode>(CURRENCIES.map((c) => c.code));
+const ALLOWED_NAV_IDS = new Set<NavSectionId>(DEFAULT_NAV_ORDER);
+const MAX_BACKUP_TEXT_CHARS = 5 * 1024 * 1024;
+const MAX_IMPORT_ITEMS_PER_COLLECTION = 500;
+
+function sanitizePriority(val: unknown): JobPriority {
+  return typeof val === 'string' && JOB_PRIORITIES.includes(val as JobPriority)
+    ? (val as JobPriority)
+    : 'Normal';
+}
+
+function sanitizeJobStatus(val: unknown): JobStatus {
+  return typeof val === 'string' && JOB_STATUSES.includes(val as JobStatus)
+    ? (val as JobStatus)
+    : 'Not Started';
+}
+
+function sanitizePaymentStatus(val: unknown): PaymentStatus {
+  return typeof val === 'string' && PAYMENT_STATUSES.includes(val as PaymentStatus)
+    ? (val as PaymentStatus)
+    : 'Not Paid';
+}
+
+function sanitizeStickyColor(val: unknown): StickyColor {
+  return typeof val === 'string' && ALLOWED_STICKY_COLORS.includes(val as StickyColor)
+    ? (val as StickyColor)
+    : 'yellow';
+}
+
+function sanitizeChecklist(raw: unknown): ChecklistItem[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .slice(0, 100)
+    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+    .map((item) => ({
+      id: isValidDocId(item.id) ? item.id : generateId('chk'),
+      title: clampString(item.title, 160) || 'Subtask',
+      description: clampString(item.description, 300),
+      completed: Boolean(item.completed),
+      dueDate: clampString(item.dueDate, 40),
+    }));
+}
+
+function sanitizeReferenceLinks(raw: unknown): ReferenceLink[] {
+  if (!Array.isArray(raw)) return [];
+  const results: ReferenceLink[] = [];
+  for (const item of raw.slice(0, 50)) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const safeUrl = sanitizeHttpUrl(rec.url);
+    if (!safeUrl) continue;
+    results.push({
+      id: isValidDocId(rec.id) ? rec.id : generateId('lnk'),
+      label: clampString(rec.label, 120) || safeUrl.slice(0, 120),
+      url: clampString(safeUrl, 1000),
+    });
+  }
+  return results;
+}
+
+function sanitizeAttachments(raw: unknown): AttachmentMeta[] {
+  if (!Array.isArray(raw)) return [];
+  const results: AttachmentMeta[] = [];
+  for (const item of raw.slice(0, 30)) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const name = clampString(rec.name, 140);
+    if (!name) continue;
+    const safePreview = sanitizeImageDataUrl(rec.previewDataUrl);
+    const sizeNum = Number(rec.sizeBytes);
+    results.push({
+      id: isValidDocId(rec.id) ? rec.id : generateId('att'),
+      name,
+      description: clampString(rec.description, 240) || 'Local file reference',
+      type: clampString(rec.type, 100) || 'file',
+      ...(Number.isFinite(sizeNum) && sizeNum >= 0 ? { sizeBytes: Math.round(sizeNum) } : {}),
+      ...(safePreview ? { previewDataUrl: safePreview } : {}),
+    });
+  }
+  return results;
+}
+
+function sanitizePayment(raw: unknown): JobPayment {
+  const rec = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const quoted = Number(rec.quotedAmount);
+  const agreed = Number(rec.agreedAmount);
+  const paid = Number(rec.amountPaid);
+  return {
+    quotedAmount: Number.isFinite(quoted) && quoted >= 0 ? quoted : 0,
+    agreedAmount: Number.isFinite(agreed) && agreed >= 0 ? agreed : 0,
+    amountPaid: Number.isFinite(paid) && paid >= 0 ? paid : 0,
+    status: sanitizePaymentStatus(rec.status),
+    notes: clampString(rec.notes, 500),
+  };
+}
+
+function sanitizePreferencesPatch(
+  patch: Partial<Omit<UserPreferences, 'uid' | 'createdAt' | 'updatedAt'>>
+): Partial<Omit<UserPreferences, 'uid' | 'createdAt' | 'updatedAt'>> {
+  const clean: Partial<Omit<UserPreferences, 'uid' | 'createdAt' | 'updatedAt'>> = {};
+
+  if (patch.theme !== undefined && ALLOWED_THEMES.includes(patch.theme)) {
+    clean.theme = patch.theme;
+  }
+  if (patch.currency !== undefined && ALLOWED_CURRENCIES.has(patch.currency)) {
+    clean.currency = patch.currency;
+  }
+  if (patch.dateFormat !== undefined && ALLOWED_DATE_FORMATS.includes(patch.dateFormat)) {
+    clean.dateFormat = patch.dateFormat;
+  }
+  if (patch.timeFormat !== undefined && ALLOWED_TIME_FORMATS.includes(patch.timeFormat)) {
+    clean.timeFormat = patch.timeFormat;
+  }
+  if (patch.defaultJobView !== undefined && ALLOWED_JOB_VIEWS.includes(patch.defaultJobView)) {
+    clean.defaultJobView = patch.defaultJobView;
+  }
+  if (patch.defaultSort !== undefined && ALLOWED_SORTS.includes(patch.defaultSort)) {
+    clean.defaultSort = patch.defaultSort;
+  }
+  if (Array.isArray(patch.navOrder)) {
+    const filtered = patch.navOrder.filter((id): id is NavSectionId => ALLOWED_NAV_IDS.has(id));
+    if (filtered.length > 0) clean.navOrder = Array.from(new Set(filtered)).slice(0, 15);
+  }
+  if (Array.isArray(patch.hiddenNavItems)) {
+    clean.hiddenNavItems = Array.from(
+      new Set(
+        patch.hiddenNavItems.filter(
+          (id): id is NavSectionId => ALLOWED_NAV_IDS.has(id) && id !== 'jobs'
+        )
+      )
+    ).slice(0, 15);
+  }
+  if (patch.installPromptDismissed !== undefined) {
+    clean.installPromptDismissed = Boolean(patch.installPromptDismissed);
+  }
+  if (patch.installPromptDisabled !== undefined) {
+    clean.installPromptDisabled = Boolean(patch.installPromptDisabled);
+  }
+  if (patch.defaultSnoozeMinutes !== undefined) {
+    const mins = Number(patch.defaultSnoozeMinutes);
+    if (Number.isFinite(mins)) {
+      clean.defaultSnoozeMinutes = Math.min(10080, Math.max(1, Math.round(mins)));
+    }
+  }
+  if (patch.quietHoursEnabled !== undefined) {
+    clean.quietHoursEnabled = Boolean(patch.quietHoursEnabled);
+  }
+  if (patch.quietHoursStart !== undefined && typeof patch.quietHoursStart === 'string') {
+    clean.quietHoursStart = clampString(patch.quietHoursStart, 10);
+  }
+  if (patch.quietHoursEnd !== undefined && typeof patch.quietHoursEnd === 'string') {
+    clean.quietHoursEnd = clampString(patch.quietHoursEnd, 10);
+  }
+  if (patch.backupReminderDays !== undefined) {
+    const days = Number(patch.backupReminderDays);
+    if (Number.isFinite(days)) {
+      clean.backupReminderDays = Math.min(365, Math.max(0, Math.round(days)));
+    }
+  }
+  if (patch.lastBackupAt !== undefined) {
+    clean.lastBackupAt =
+      patch.lastBackupAt === null ? null : clampString(patch.lastBackupAt, 50) || null;
+  }
+
+  return clean;
+}
 
 interface TemPadContextValue {
   user: User | null;
@@ -471,7 +668,8 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     async (displayName: string, photoURL?: string) => {
       if (!user) return;
       const cleanName = clampString(displayName, 100) || 'Creator';
-      const cleanPhoto = clampString(photoURL ?? user.photoURL ?? '', 1000);
+      const rawPhoto = photoURL !== undefined ? photoURL : user.photoURL || '';
+      const cleanPhoto = clampString(sanitizeHttpUrl(rawPhoto), 1000);
       const userPath = `users/${user.uid}`;
       const prefPath = `users/${user.uid}/preferences/main`;
 
@@ -507,13 +705,18 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!user || !profile) return;
       const path = `users/${user.uid}`;
       try {
+        const nextPhoto =
+          patch.photoURL !== undefined
+            ? patch.photoURL.trim()
+              ? clampString(sanitizeHttpUrl(patch.photoURL), 1000)
+              : ''
+            : sanitizeHttpUrl(profile.photoURL);
         await updateDoc(doc(db, 'users', user.uid), {
           displayName:
             patch.displayName !== undefined
               ? clampString(patch.displayName, 100) || profile.displayName
               : profile.displayName,
-          photoURL:
-            patch.photoURL !== undefined ? clampString(patch.photoURL, 1000) : profile.photoURL,
+          photoURL: nextPhoto,
           updatedAt: serverTimestamp(),
         });
         showToast({ type: 'success', title: 'Profile updated' });
@@ -526,8 +729,11 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const updatePreferences = useCallback(
     async (patch: Partial<Omit<UserPreferences, 'uid' | 'createdAt' | 'updatedAt'>>) => {
+      const cleanPatch = sanitizePreferencesPatch(patch);
+      if (Object.keys(cleanPatch).length === 0) return;
+
       // Always apply locally immediately so theme/UI responds instantaneously
-      setPreferences((prev) => ({ ...prev, ...patch }));
+      setPreferences((prev) => ({ ...prev, ...cleanPatch }));
       if (!user) return;
 
       const path = `users/${user.uid}/preferences/main`;
@@ -535,12 +741,12 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const ref = doc(db, 'users', user.uid, 'preferences', 'main');
         const nextPrefs = {
           ...preferences,
-          ...patch,
+          ...cleanPatch,
           uid: user.uid,
         };
         if (preferences.createdAt) {
           await updateDoc(ref, {
-            ...patch,
+            ...cleanPatch,
             updatedAt: serverTimestamp(),
           });
         } else {
@@ -591,17 +797,11 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const createJob = useCallback(
     async (input: Partial<Job> & { clientName: string }) => {
       if (!user) return '';
-      const id = input.id && /^[a-zA-Z0-9_\-]+$/.test(input.id) ? input.id : generateId('job');
+      const id = isValidDocId(input.id) ? input.id : generateId('job');
       const path = `users/${user.uid}/jobs/${id}`;
-      const status: JobStatus = input.status || 'Not Started';
-      const priority: JobPriority = input.priority || 'Normal';
-      const payment = input.payment || {
-        quotedAmount: 0,
-        agreedAmount: 0,
-        amountPaid: 0,
-        status: 'Not Paid' as const,
-        notes: '',
-      };
+      const status = sanitizeJobStatus(input.status);
+      const priority = sanitizePriority(input.priority);
+      const safeJobIdForReminder = isValidDocId(id) ? id : '';
 
       const payload = {
         id,
@@ -609,7 +809,7 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         clientName: clampString(input.clientName, 160) || 'Untitled Client',
         jobTitle: clampString(input.jobTitle || '', 200),
         description: clampString(input.description || '', 4000),
-        category: clampString(input.category || 'Other', 60),
+        category: clampString(input.category || 'Other', 60) || 'Other',
         priority,
         status,
         startDate: clampString(input.startDate || '', 40),
@@ -621,16 +821,10 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         notes: clampString(input.notes || '', 10000),
         pinned: Boolean(input.pinned),
         archived: Boolean(input.archived),
-        checklist: Array.isArray(input.checklist) ? input.checklist.slice(0, 100) : [],
-        referenceLinks: Array.isArray(input.referenceLinks) ? input.referenceLinks.slice(0, 50) : [],
-        attachments: Array.isArray(input.attachments) ? input.attachments.slice(0, 30) : [],
-        payment: {
-          quotedAmount: Math.max(0, Number(payment.quotedAmount) || 0),
-          agreedAmount: Math.max(0, Number(payment.agreedAmount) || 0),
-          amountPaid: Math.max(0, Number(payment.amountPaid) || 0),
-          status: payment.status || 'Not Paid',
-          notes: clampString(payment.notes || '', 500),
-        },
+        checklist: sanitizeChecklist(input.checklist),
+        referenceLinks: sanitizeReferenceLinks(input.referenceLinks),
+        attachments: sanitizeAttachments(input.attachments),
+        payment: sanitizePayment(input.payment),
         completedAt: status === 'Completed' ? new Date().toISOString() : null,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -644,7 +838,7 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             title: `Follow up: ${payload.clientName}`,
             description: payload.jobTitle || 'Scheduled job reminder',
             type: 'Starting a project',
-            jobId: id,
+            jobId: safeJobIdForReminder,
             jobName: payload.clientName,
             triggerAt: payload.reminderAt,
           });
@@ -664,7 +858,7 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       patch: Partial<Job>,
       activityDetail?: { action: string; detail: string }
     ) => {
-      if (!user) return;
+      if (!user || !isValidDocId(jobId)) return;
       const existingJob = jobs.find((j) => j.id === jobId);
       const path = `users/${user.uid}/jobs/${jobId}`;
 
@@ -672,11 +866,12 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (patch.clientName !== undefined) cleanPatch.clientName = clampString(patch.clientName, 160) || 'Untitled Client';
       if (patch.jobTitle !== undefined) cleanPatch.jobTitle = clampString(patch.jobTitle, 200);
       if (patch.description !== undefined) cleanPatch.description = clampString(patch.description, 4000);
-      if (patch.category !== undefined) cleanPatch.category = clampString(patch.category, 60);
-      if (patch.priority !== undefined) cleanPatch.priority = patch.priority;
+      if (patch.category !== undefined) cleanPatch.category = clampString(patch.category, 60) || 'Other';
+      if (patch.priority !== undefined) cleanPatch.priority = sanitizePriority(patch.priority);
       if (patch.status !== undefined) {
-        cleanPatch.status = patch.status;
-        cleanPatch.completedAt = patch.status === 'Completed' ? new Date().toISOString() : null;
+        const nextStatus = sanitizeJobStatus(patch.status);
+        cleanPatch.status = nextStatus;
+        cleanPatch.completedAt = nextStatus === 'Completed' ? new Date().toISOString() : null;
       }
       if (patch.startDate !== undefined) cleanPatch.startDate = clampString(patch.startDate, 40);
       if (patch.deadline !== undefined) cleanPatch.deadline = clampString(patch.deadline, 40);
@@ -687,18 +882,10 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (patch.notes !== undefined) cleanPatch.notes = clampString(patch.notes, 10000);
       if (patch.pinned !== undefined) cleanPatch.pinned = Boolean(patch.pinned);
       if (patch.archived !== undefined) cleanPatch.archived = Boolean(patch.archived);
-      if (patch.checklist !== undefined) cleanPatch.checklist = patch.checklist.slice(0, 100);
-      if (patch.referenceLinks !== undefined) cleanPatch.referenceLinks = patch.referenceLinks.slice(0, 50);
-      if (patch.attachments !== undefined) cleanPatch.attachments = patch.attachments.slice(0, 30);
-      if (patch.payment !== undefined) {
-        cleanPatch.payment = {
-          quotedAmount: Math.max(0, Number(patch.payment.quotedAmount) || 0),
-          agreedAmount: Math.max(0, Number(patch.payment.agreedAmount) || 0),
-          amountPaid: Math.max(0, Number(patch.payment.amountPaid) || 0),
-          status: patch.payment.status || 'Not Paid',
-          notes: clampString(patch.payment.notes || '', 500),
-        };
-      }
+      if (patch.checklist !== undefined) cleanPatch.checklist = sanitizeChecklist(patch.checklist);
+      if (patch.referenceLinks !== undefined) cleanPatch.referenceLinks = sanitizeReferenceLinks(patch.referenceLinks);
+      if (patch.attachments !== undefined) cleanPatch.attachments = sanitizeAttachments(patch.attachments);
+      if (patch.payment !== undefined) cleanPatch.payment = sanitizePayment(patch.payment);
 
       try {
         await updateDoc(doc(db, 'users', user.uid, 'jobs', jobId), cleanPatch);
@@ -719,7 +906,7 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const deleteJob = useCallback(
     async (jobId: string) => {
-      if (!user) return;
+      if (!user || !isValidDocId(jobId)) return;
       const target = jobs.find((j) => j.id === jobId);
       const path = `users/${user.uid}/jobs/${jobId}`;
       try {
@@ -772,15 +959,15 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const createTask = useCallback(
     async (input: Partial<QuickTask> & { title: string }) => {
       if (!user) return '';
-      const id = input.id && /^[a-zA-Z0-9_\-]+$/.test(input.id) ? input.id : generateId('tsk');
+      const id = isValidDocId(input.id) ? input.id : generateId('tsk');
       const path = `users/${user.uid}/tasks/${id}`;
       try {
         await setDoc(doc(db, 'users', user.uid, 'tasks', id), {
           id,
           uid: user.uid,
           title: clampString(input.title, 240) || 'Untitled Task',
-          category: clampString(input.category || 'Personal', 60),
-          priority: input.priority || 'Normal',
+          category: clampString(input.category || 'Personal', 60) || 'Personal',
+          priority: sanitizePriority(input.priority),
           completed: Boolean(input.completed),
           deadline: clampString(input.deadline || '', 40),
           reminderAt: clampString(input.reminderAt || '', 40),
@@ -807,12 +994,12 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const updateTask = useCallback(
     async (taskId: string, patch: Partial<QuickTask>) => {
-      if (!user) return;
+      if (!user || !isValidDocId(taskId)) return;
       const path = `users/${user.uid}/tasks/${taskId}`;
       const cleanPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
       if (patch.title !== undefined) cleanPatch.title = clampString(patch.title, 240) || 'Untitled Task';
-      if (patch.category !== undefined) cleanPatch.category = clampString(patch.category, 60);
-      if (patch.priority !== undefined) cleanPatch.priority = patch.priority;
+      if (patch.category !== undefined) cleanPatch.category = clampString(patch.category, 60) || 'Personal';
+      if (patch.priority !== undefined) cleanPatch.priority = sanitizePriority(patch.priority);
       if (patch.completed !== undefined) cleanPatch.completed = Boolean(patch.completed);
       if (patch.deadline !== undefined) cleanPatch.deadline = clampString(patch.deadline, 40);
       if (patch.reminderAt !== undefined) cleanPatch.reminderAt = clampString(patch.reminderAt, 40);
@@ -829,7 +1016,7 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const deleteTask = useCallback(
     async (taskId: string) => {
-      if (!user) return;
+      if (!user || !isValidDocId(taskId)) return;
       const path = `users/${user.uid}/tasks/${taskId}`;
       try {
         await deleteDoc(doc(db, 'users', user.uid, 'tasks', taskId));
@@ -862,20 +1049,21 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const createNote = useCallback(
     async (input: Partial<StickyNote>) => {
       if (!user) return '';
-      const id = input.id && /^[a-zA-Z0-9_\-]+$/.test(input.id) ? input.id : generateId('nte');
+      const id = isValidDocId(input.id) ? input.id : generateId('nte');
       const path = `users/${user.uid}/notes/${id}`;
+      const orderNum = Number(input.order);
       try {
         await setDoc(doc(db, 'users', user.uid, 'notes', id), {
           id,
           uid: user.uid,
           title: clampString(input.title || '', 160),
           content: clampString(input.content || '', 5000),
-          color: (input.color || 'yellow') as StickyColor,
+          color: sanitizeStickyColor(input.color),
           pinned: Boolean(input.pinned),
           archived: Boolean(input.archived),
           completed: Boolean(input.completed),
           reminderAt: clampString(input.reminderAt || '', 40),
-          order: typeof input.order === 'number' ? input.order : Date.now(),
+          order: Number.isFinite(orderNum) ? orderNum : Date.now(),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -898,17 +1086,20 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const updateNote = useCallback(
     async (noteId: string, patch: Partial<StickyNote>) => {
-      if (!user) return;
+      if (!user || !isValidDocId(noteId)) return;
       const path = `users/${user.uid}/notes/${noteId}`;
       const cleanPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
       if (patch.title !== undefined) cleanPatch.title = clampString(patch.title, 160);
       if (patch.content !== undefined) cleanPatch.content = clampString(patch.content, 5000);
-      if (patch.color !== undefined) cleanPatch.color = patch.color;
+      if (patch.color !== undefined) cleanPatch.color = sanitizeStickyColor(patch.color);
       if (patch.pinned !== undefined) cleanPatch.pinned = Boolean(patch.pinned);
       if (patch.archived !== undefined) cleanPatch.archived = Boolean(patch.archived);
       if (patch.completed !== undefined) cleanPatch.completed = Boolean(patch.completed);
       if (patch.reminderAt !== undefined) cleanPatch.reminderAt = clampString(patch.reminderAt, 40);
-      if (patch.order !== undefined) cleanPatch.order = Number(patch.order) || 0;
+      if (patch.order !== undefined) {
+        const orderNum = Number(patch.order);
+        cleanPatch.order = Number.isFinite(orderNum) ? orderNum : 0;
+      }
 
       try {
         await updateDoc(doc(db, 'users', user.uid, 'notes', noteId), cleanPatch);
@@ -921,7 +1112,7 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const deleteNote = useCallback(
     async (noteId: string) => {
-      if (!user) return;
+      if (!user || !isValidDocId(noteId)) return;
       const path = `users/${user.uid}/notes/${noteId}`;
       try {
         await deleteDoc(doc(db, 'users', user.uid, 'notes', noteId));
@@ -949,16 +1140,19 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const updateReminder = useCallback(
     async (reminderId: string, patch: Partial<Reminder>) => {
-      if (!user) return;
+      if (!user || !isValidDocId(reminderId)) return;
       const path = `users/${user.uid}/reminders/${reminderId}`;
       const cleanPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
       if (patch.title !== undefined) cleanPatch.title = clampString(patch.title, 200) || 'Reminder';
       if (patch.description !== undefined) cleanPatch.description = clampString(patch.description, 1000);
       if (patch.type !== undefined) cleanPatch.type = clampString(patch.type, 60);
-      if (patch.jobId !== undefined) cleanPatch.jobId = clampString(patch.jobId, 128);
+      if (patch.jobId !== undefined) cleanPatch.jobId = isValidDocId(patch.jobId) ? patch.jobId : '';
       if (patch.jobName !== undefined) cleanPatch.jobName = clampString(patch.jobName, 160);
       if (patch.triggerAt !== undefined) cleanPatch.triggerAt = clampString(patch.triggerAt, 50);
-      if (patch.repeatIntervalMinutes !== undefined) cleanPatch.repeatIntervalMinutes = Number(patch.repeatIntervalMinutes) || 0;
+      if (patch.repeatIntervalMinutes !== undefined) {
+        const mins = Number(patch.repeatIntervalMinutes);
+        cleanPatch.repeatIntervalMinutes = Number.isFinite(mins) ? Math.min(43200, Math.max(0, Math.round(mins))) : 0;
+      }
       if (patch.repeatEnabled !== undefined) cleanPatch.repeatEnabled = Boolean(patch.repeatEnabled);
       if (patch.snoozedUntil !== undefined) cleanPatch.snoozedUntil = clampString(patch.snoozedUntil, 50);
       if (patch.completed !== undefined) cleanPatch.completed = Boolean(patch.completed);
@@ -974,7 +1168,7 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const deleteReminder = useCallback(
     async (reminderId: string) => {
-      if (!user) return;
+      if (!user || !isValidDocId(reminderId)) return;
       const path = `users/${user.uid}/reminders/${reminderId}`;
       try {
         await deleteDoc(doc(db, 'users', user.uid, 'reminders', reminderId));
@@ -1023,7 +1217,7 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const revokeDevice = useCallback(
     async (deviceId: string) => {
-      if (!user) return;
+      if (!user || !isValidDocId(deviceId)) return;
       const path = `users/${user.uid}/devices/${deviceId}`;
       try {
         await updateDoc(doc(db, 'users', user.uid, 'devices', deviceId), {
@@ -1086,73 +1280,141 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const importBackupJSON = useCallback(
     async (jsonText: string, mode: 'merge' | 'replace') => {
       if (!user) throw new Error('Not authenticated');
-      const parsed = JSON.parse(jsonText);
-      if (!parsed || parsed.app !== 'TemPad' || !Array.isArray(parsed.jobs)) {
+      if (jsonText.length > MAX_BACKUP_TEXT_CHARS) {
+        throw new Error('Backup file exceeds the 5 MB safety limit.');
+      }
+
+      const parsed = safeParseJson<Record<string, unknown>>(jsonText);
+      if (!parsed || typeof parsed !== 'object' || parsed.app !== 'TemPad' || !Array.isArray(parsed.jobs)) {
         throw new Error('Invalid TemPad backup file format.');
       }
 
       if (mode === 'replace') {
-        // Delete existing collections safely
+        // Delete existing collections safely in chunks under Firestore's 500-op batch limit
         const collections = ['jobs', 'tasks', 'notes', 'reminders'] as const;
         for (const colName of collections) {
           const snap = await getDocs(
             query(collection(db, 'users', user.uid, colName), where('uid', '==', user.uid))
           );
-          const batch = writeBatch(db);
-          snap.docs.forEach((d) => batch.delete(d.ref));
-          await batch.commit();
+          for (let i = 0; i < snap.docs.length; i += 400) {
+            const batch = writeBatch(db);
+            snap.docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+            await batch.commit();
+          }
         }
       }
 
       let importedCount = 0;
 
-      if (parsed.preferences) {
-        await updatePreferences({
-          theme: parsed.preferences.theme || preferences.theme,
-          currency: parsed.preferences.currency || preferences.currency,
-          dateFormat: parsed.preferences.dateFormat || preferences.dateFormat,
-          timeFormat: parsed.preferences.timeFormat || preferences.timeFormat,
-          defaultJobView: parsed.preferences.defaultJobView || preferences.defaultJobView,
-          defaultSort: parsed.preferences.defaultSort || preferences.defaultSort,
-        });
+      if (parsed.preferences && typeof parsed.preferences === 'object') {
+        const p = parsed.preferences as Partial<UserPreferences>;
+        await updatePreferences(
+          sanitizePreferencesPatch({
+            theme: p.theme,
+            currency: p.currency,
+            dateFormat: p.dateFormat,
+            timeFormat: p.timeFormat,
+            defaultJobView: p.defaultJobView,
+            defaultSort: p.defaultSort,
+            navOrder: p.navOrder,
+            hiddenNavItems: p.hiddenNavItems,
+            defaultSnoozeMinutes: p.defaultSnoozeMinutes,
+            quietHoursEnabled: p.quietHoursEnabled,
+            quietHoursStart: p.quietHoursStart,
+            quietHoursEnd: p.quietHoursEnd,
+            backupReminderDays: p.backupReminderDays,
+          })
+        );
       }
 
-      for (const j of parsed.jobs as Job[]) {
-        if (!j.clientName) continue;
+      for (const rawJob of parsed.jobs.slice(0, MAX_IMPORT_ITEMS_PER_COLLECTION)) {
+        if (!rawJob || typeof rawJob !== 'object') continue;
+        const j = rawJob as Partial<Job>;
+        const clientName = clampString(j.clientName, 160);
+        if (!clientName) continue;
         await createJob({
-          ...j,
-          id: mode === 'replace' && j.id ? j.id : generateId('job'),
+          id: mode === 'replace' && isValidDocId(j.id) ? j.id : generateId('job'),
+          clientName,
+          jobTitle: j.jobTitle,
+          description: j.description,
+          category: j.category,
+          priority: j.priority,
+          status: j.status,
+          startDate: j.startDate,
+          deadline: j.deadline,
+          reminderAt: j.reminderAt,
+          clientPhone: j.clientPhone,
+          clientEmail: j.clientEmail,
+          whatsapp: j.whatsapp,
+          notes: j.notes,
+          pinned: j.pinned,
+          archived: j.archived,
+          checklist: j.checklist,
+          referenceLinks: j.referenceLinks,
+          attachments: j.attachments,
+          payment: j.payment,
         });
         importedCount++;
       }
 
       if (Array.isArray(parsed.tasks)) {
-        for (const t of parsed.tasks as QuickTask[]) {
-          if (!t.title) continue;
+        for (const rawTask of parsed.tasks.slice(0, MAX_IMPORT_ITEMS_PER_COLLECTION)) {
+          if (!rawTask || typeof rawTask !== 'object') continue;
+          const t = rawTask as Partial<QuickTask>;
+          const title = clampString(t.title, 240);
+          if (!title) continue;
           await createTask({
-            ...t,
-            id: mode === 'replace' && t.id ? t.id : generateId('tsk'),
+            id: mode === 'replace' && isValidDocId(t.id) ? t.id : generateId('tsk'),
+            title,
+            category: t.category,
+            priority: t.priority,
+            completed: t.completed,
+            deadline: t.deadline,
+            reminderAt: t.reminderAt,
+            notes: t.notes,
           });
           importedCount++;
         }
       }
 
       if (Array.isArray(parsed.notes)) {
-        for (const n of parsed.notes as StickyNote[]) {
+        for (const rawNote of parsed.notes.slice(0, MAX_IMPORT_ITEMS_PER_COLLECTION)) {
+          if (!rawNote || typeof rawNote !== 'object') continue;
+          const n = rawNote as Partial<StickyNote>;
           await createNote({
-            ...n,
-            id: mode === 'replace' && n.id ? n.id : generateId('nte'),
+            id: mode === 'replace' && isValidDocId(n.id) ? n.id : generateId('nte'),
+            title: n.title,
+            content: n.content,
+            color: n.color,
+            pinned: n.pinned,
+            archived: n.archived,
+            completed: n.completed,
+            reminderAt: n.reminderAt,
+            order: n.order,
           });
           importedCount++;
         }
       }
 
       if (Array.isArray(parsed.reminders)) {
-        for (const r of parsed.reminders as Reminder[]) {
-          if (!r.title || !r.triggerAt) continue;
+        for (const rawRem of parsed.reminders.slice(0, MAX_IMPORT_ITEMS_PER_COLLECTION)) {
+          if (!rawRem || typeof rawRem !== 'object') continue;
+          const r = rawRem as Partial<Reminder>;
+          const title = clampString(r.title, 200);
+          const triggerAt = clampString(r.triggerAt, 50);
+          if (!title || !triggerAt) continue;
           await createReminder({
-            ...r,
-            id: mode === 'replace' && r.id ? r.id : generateId('rem'),
+            id: mode === 'replace' && isValidDocId(r.id) ? r.id : generateId('rem'),
+            title,
+            description: r.description,
+            type: r.type,
+            jobId: isValidDocId(r.jobId) ? r.jobId : '',
+            jobName: r.jobName,
+            triggerAt,
+            repeatIntervalMinutes: r.repeatIntervalMinutes,
+            repeatEnabled: r.repeatEnabled,
+            snoozedUntil: r.snoozedUntil,
+            completed: r.completed,
           });
           importedCount++;
         }
@@ -1165,7 +1427,7 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       });
       return { importedCount };
     },
-    [user, preferences, updatePreferences, createJob, createTask, createNote, createReminder, showToast]
+    [user, updatePreferences, createJob, createTask, createNote, createReminder, showToast]
   );
 
   const clearLocalCache = useCallback(async () => {
@@ -1191,9 +1453,11 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const snap = await getDocs(
           query(collection(db, 'users', uid, sub), where('uid', '==', uid))
         );
-        const batch = writeBatch(db);
-        snap.docs.forEach((d) => batch.delete(d.ref));
-        await batch.commit();
+        for (let i = 0; i < snap.docs.length; i += 400) {
+          const batch = writeBatch(db);
+          snap.docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+          await batch.commit();
+        }
       }
       await deleteDoc(doc(db, 'users', uid));
       await firebaseSignOut(auth);

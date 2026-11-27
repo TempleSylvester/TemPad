@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowRight, UserCheck, LogOut } from 'lucide-react';
 import { useTemPad } from '../context/TemPadContext';
+import { sanitizeHttpUrl } from '../utils/formatters';
 
 const LOGO_URL = '/assets/aistudio/TemPad_Neon_Checkmark_Icon_af183147.png';
 
@@ -20,15 +21,23 @@ export const OnboardingScreen: React.FC = () => {
       setError('Please enter the name you want TemPad to call you.');
       return;
     }
+    const rawPhoto = photoURL.trim();
+    const safePhoto = rawPhoto ? sanitizeHttpUrl(rawPhoto) : '';
+    if (rawPhoto && !safePhoto) {
+      setError('Profile picture URL must start with https:// or http://.');
+      return;
+    }
     setError('');
     setSaving(true);
     try {
-      await saveOnboardingProfile(clean, photoURL.trim());
+      await saveOnboardingProfile(clean, safePhoto);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save your profile.');
       setSaving(false);
     }
   };
+
+  const safePreviewUrl = sanitizeHttpUrl(photoURL);
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-[#F1F5F2] dark:bg-[#080B09] text-[#18211B] dark:text-[#F2F5F2] p-4">
@@ -57,9 +66,9 @@ export const OnboardingScreen: React.FC = () => {
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">
           <div className="flex items-center gap-4">
-            {photoURL ? (
+            {safePreviewUrl ? (
               <img
-                src={photoURL}
+                src={safePreviewUrl}
                 alt="Profile preview"
                 referrerPolicy="no-referrer"
                 onError={() => setPhotoURL('')}

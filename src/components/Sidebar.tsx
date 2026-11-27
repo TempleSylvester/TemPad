@@ -27,6 +27,7 @@ import {
   type AppView,
   type NavSectionId,
 } from '../types/tempad';
+import { sanitizeHttpUrl } from '../utils/formatters';
 
 const LOGO_URL = '/assets/aistudio/TemPad_Neon_Checkmark_Icon_af183147.png';
 
@@ -94,7 +95,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   const displayName = profile?.displayName || user?.displayName || 'Creator';
-  const avatarUrl = profile?.photoURL || user?.photoURL || '';
+  const avatarUrl = sanitizeHttpUrl(profile?.photoURL || user?.photoURL || '');
 
   const renderContent = (isMobileDrawer: boolean) => {
     const isCompact = !isMobileDrawer && collapsed;

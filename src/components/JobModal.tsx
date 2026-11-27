@@ -11,7 +11,7 @@ import {
   type JobStatus,
   type ReferenceLink,
 } from '../types/tempad';
-import { generateId } from '../utils/formatters';
+import { generateId, sanitizeHttpUrl } from '../utils/formatters';
 
 interface JobModalProps {
   open: boolean;
@@ -58,12 +58,18 @@ export const JobModal: React.FC<JobModalProps> = ({
 
   const handleAddLink = () => {
     if (!newLinkUrl.trim()) return;
+    const safeUrl = sanitizeHttpUrl(newLinkUrl);
+    if (!safeUrl) {
+      setError('Please enter a valid http:// or https:// reference link.');
+      return;
+    }
+    setError('');
     setReferenceLinks((prev) => [
       ...prev,
       {
         id: generateId('lnk'),
-        label: newLinkLabel.trim() || newLinkUrl.trim(),
-        url: newLinkUrl.trim(),
+        label: newLinkLabel.trim().slice(0, 120) || safeUrl.slice(0, 120),
+        url: safeUrl,
       },
     ]);
     setNewLinkLabel('');

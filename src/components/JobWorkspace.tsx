@@ -35,13 +35,17 @@ import {
   type PaymentStatus,
 } from '../types/tempad';
 import {
+  SAFE_RASTER_IMAGE_MIME_TYPES,
   formatCurrency,
   formatDateTimeValue,
   formatDateValue,
   formatWhatsAppLink,
   generateId,
   getDeadlineIndicator,
-  sanitizeUrl,
+  sanitizeEmailHref,
+  sanitizeHttpUrl,
+  sanitizeImageDataUrl,
+  sanitizePhoneHref,
 } from '../utils/formatters';
 import { ConfirmDialog } from './ConfirmDialog';
 
@@ -254,12 +258,21 @@ export const JobWorkspace: React.FC<JobWorkspaceProps> = ({
   const handleAddLink = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!linkUrl.trim()) return;
+    const safeUrl = sanitizeHttpUrl(linkUrl);
+    if (!safeUrl) {
+      showToast({
+        type: 'error',
+        title: 'Invalid link URL',
+        description: 'Please enter a valid http:// or https:// web address.',
+      });
+      return;
+    }
     const nextLinks = [
       ...(job.referenceLinks || []),
       {
         id: generateId('lnk'),
-        label: linkLabel.trim() || linkUrl.trim(),
-        url: sanitizeUrl(linkUrl),
+        label: linkLabel.trim().slice(0, 120) || safeUrl.slice(0, 120),
+        url: safeUrl,
       },
     ];
     await updateJob(job.id, { referenceLinks: nextLinks });
@@ -272,13 +285,15 @@ export const JobWorkspace: React.FC<JobWorkspaceProps> = ({
     if (!file) return;
 
     let previewDataUrl: string | undefined;
-    if (file.type.startsWith('image/') && file.size <= 150 * 1024) {
-      previewDataUrl = await new Promise<string | undefined>((resolve) => {
+    if (SAFE_RASTER_IMAGE_MIME_TYPES.has(file.type) && file.size <= 150 * 1024) {
+      const rawDataUrl = await new Promise<string | undefined>((resolve) => {
         const reader = new FileReader();
         reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : undefined);
         reader.onerror = () => resolve(undefined);
         reader.readAsDataURL(file);
       });
+      const validated = sanitizeImageDataUrl(rawDataUrl);
+      previewDataUrl = validated || undefined;
     }
 
     const entry: AttachmentMeta = {
@@ -438,35 +453,44 @@ export const JobWorkspace: React.FC<JobWorkspaceProps> = ({
         {/* Contact & Follow-up Row */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-[#DCE3DE] dark:border-[#343B36]">
           <div className="flex flex-wrap items-center gap-2">
-            {job.clientPhone && (
-              <a
-                href={`tel:${job.clientPhone}`}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-3 py-1.5 text-xs font-medium text-[#18211B] dark:text-[#F2F5F2] hover:border-[#299E49] dark:hover:border-[#62E66B]"
-              >
-                <Phone className="h-3.5 w-3.5 text-[#299E49] dark:text-[#62E66B]" />
-                Call {job.clientPhone}
-              </a>
-            )}
-            {job.clientEmail && (
-              <a
-                href={`mailto:${job.clientEmail}`}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-3 py-1.5 text-xs font-medium text-[#18211B] dark:text-[#F2F5F2] hover:border-[#299E49] dark:hover:border-[#62E66B]"
-              >
-                <Mail className="h-3.5 w-3.5 text-[#299E49] dark:text-[#62E66B]" />
-                {job.clientEmail}
-              </a>
-            )}
-            {job.whatsapp && (
-              <a
-                href={formatWhatsAppLink(job.whatsapp)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-3 py-1.5 text-xs font-medium text-[#18211B] dark:text-[#F2F5F2] hover:border-[#299E49] dark:hover:border-[#62E66B]"
-              >
-                <MessageCircle className="h-3.5 w-3.5 text-[#299E49] dark:text-[#62E66B]" />
-                WhatsApp
-              </a>
-            )}
+            {(() => {
+              const phoneHref = sanitizePhoneHref(job.clientPhone);
+              const emailHref = sanitizeEmailHref(job.clientEmail);
+              const waHref = formatWhatsAppLink(job.whatsapp);
+              return (
+                <>
+                  {phoneHref && (
+                    <a
+                      href={phoneHref}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-3 py-1.5 text-xs font-medium text-[#18211B] dark:text-[#F2F5F2] hover:border-[#299E49] dark:hover:border-[#62E66B]"
+                    >
+                      <Phone className="h-3.5 w-3.5 text-[#299E49] dark:text-[#62E66B]" />
+                      Call {job.clientPhone}
+                    </a>
+                  )}
+                  {emailHref && (
+                    <a
+                      href={emailHref}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-3 py-1.5 text-xs font-medium text-[#18211B] dark:text-[#F2F5F2] hover:border-[#299E49] dark:hover:border-[#62E66B]"
+                    >
+                      <Mail className="h-3.5 w-3.5 text-[#299E49] dark:text-[#62E66B]" />
+                      {job.clientEmail}
+                    </a>
+                  )}
+                  {waHref && (
+                    <a
+                      href={waHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-3 py-1.5 text-xs font-medium text-[#18211B] dark:text-[#F2F5F2] hover:border-[#299E49] dark:hover:border-[#62E66B]"
+                    >
+                      <MessageCircle className="h-3.5 w-3.5 text-[#299E49] dark:text-[#62E66B]" />
+                      WhatsApp
+                    </a>
+                  )}
+                </>
+              );
+            })()}
           </div>
 
           <button
@@ -896,33 +920,43 @@ export const JobWorkspace: React.FC<JobWorkspaceProps> = ({
               </p>
             ) : (
               <div className="space-y-1.5">
-                {job.referenceLinks.map((lnk) => (
-                  <div
-                    key={lnk.id}
-                    className="flex items-center justify-between gap-2 rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] px-3 py-2 text-xs"
-                  >
-                    <a
-                      href={sanitizeUrl(lnk.url)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex items-center gap-2 text-[#299E49] dark:text-[#62E66B] hover:underline truncate"
+                {job.referenceLinks.map((lnk) => {
+                  const safeHref = sanitizeHttpUrl(lnk.url);
+                  return (
+                    <div
+                      key={lnk.id}
+                      className="flex items-center justify-between gap-2 rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] px-3 py-2 text-xs"
                     >
-                      <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">{lnk.label}</span>
-                    </a>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateJob(job.id, {
-                          referenceLinks: job.referenceLinks.filter((r) => r.id !== lnk.id),
-                        })
-                      }
-                      className="text-[#929D95] hover:text-red-500"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))}
+                      {safeHref ? (
+                        <a
+                          href={safeHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex items-center gap-2 text-[#299E49] dark:text-[#62E66B] hover:underline truncate"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                          <span className="truncate">{lnk.label}</span>
+                        </a>
+                      ) : (
+                        <span className="flex items-center gap-2 text-[#65716A] dark:text-[#A5ADA7] truncate">
+                          <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                          <span className="truncate">{lnk.label}</span>
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateJob(job.id, {
+                            referenceLinks: job.referenceLinks.filter((r) => r.id !== lnk.id),
+                          })
+                        }
+                        className="text-[#929D95] hover:text-red-500"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -958,13 +992,16 @@ export const JobWorkspace: React.FC<JobWorkspaceProps> = ({
                     className="flex items-center justify-between gap-3 rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] p-2.5 text-xs"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      {att.previewDataUrl && (
-                        <img
-                          src={att.previewDataUrl}
-                          alt={att.name}
-                          className="h-10 w-10 rounded-lg object-cover shrink-0 border border-[#DCE3DE] dark:border-[#343B36]"
-                        />
-                      )}
+                      {(() => {
+                        const safePreview = sanitizeImageDataUrl(att.previewDataUrl);
+                        return safePreview ? (
+                          <img
+                            src={safePreview}
+                            alt={att.name}
+                            className="h-10 w-10 rounded-lg object-cover shrink-0 border border-[#DCE3DE] dark:border-[#343B36]"
+                          />
+                        ) : null;
+                      })()}
                       <div className="min-w-0">
                         <p className="font-medium text-[#18211B] dark:text-[#F2F5F2] truncate">
                           {att.name}

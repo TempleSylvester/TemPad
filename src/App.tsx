@@ -32,6 +32,7 @@ import { HelpAboutView } from './components/HelpAboutView';
 import { QuickCaptureButton } from './components/QuickCaptureButton';
 import { InstallPromptModal } from './components/InstallPromptModal';
 import { ToastContainer } from './components/ToastContainer';
+import { useSEO } from './hooks/useSEO';
 import type { Job, Reminder, StickyNote } from './types/tempad';
 
 const LOGO_URL = '/assets/aistudio/TemPad_Neon_Checkmark_Icon_af183147.png';
@@ -74,10 +75,23 @@ const WorkspaceShell: React.FC = () => {
   const [installSessionDismissed, setInstallSessionDismissed] = useState(false);
   const [backupBannerDismissed, setBackupBannerDismissed] = useState(false);
 
+  useSEO({
+    isAuthenticated: Boolean(user),
+    activeView,
+    hasSelectedJob: Boolean(selectedJobId),
+  });
+
   if (authLoading) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-[#F1F5F2] dark:bg-[#080B09] text-[#18211B] dark:text-[#F2F5F2] gap-4">
-        <img src={LOGO_URL} alt="TemPad" className="h-14 w-14 rounded-2xl object-contain" />
+        <img
+          src={LOGO_URL}
+          alt="TemPad"
+          width={56}
+          height={56}
+          decoding="async"
+          className="h-14 w-14 rounded-2xl object-contain"
+        />
         <p className="text-xs text-[#65716A] dark:text-[#A5ADA7]">Loading TemPad workspace...</p>
       </div>
     );
@@ -242,11 +256,37 @@ const WorkspaceShell: React.FC = () => {
             <img
               src={LOGO_URL}
               alt="TemPad"
+              width={28}
+              height={28}
+              decoding="async"
               className="h-7 w-7 rounded-lg object-contain md:hidden"
             />
-            <span className="text-xs font-medium text-[#65716A] dark:text-[#A5ADA7] truncate">
-              {selectedJob ? `My Jobs / ${selectedJob.clientName}` : 'Personal Workspace'}
-            </span>
+            <nav aria-label="Breadcrumb" className="min-w-0">
+              {selectedJob ? (
+                <ol className="flex items-center gap-1.5 text-xs font-medium text-[#65716A] dark:text-[#A5ADA7] truncate">
+                  <li>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedJobId(null);
+                        setActiveView('jobs');
+                      }}
+                      className="hover:text-[#18211B] dark:hover:text-[#F2F5F2] cursor-pointer"
+                    >
+                      My Jobs
+                    </button>
+                  </li>
+                  <li aria-hidden="true">/</li>
+                  <li className="truncate text-[#18211B] dark:text-[#F2F5F2]" aria-current="page">
+                    {selectedJob.clientName}
+                  </li>
+                </ol>
+              ) : (
+                <span className="text-xs font-medium text-[#65716A] dark:text-[#A5ADA7] truncate">
+                  Personal Workspace
+                </span>
+              )}
+            </nav>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">

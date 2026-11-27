@@ -21,14 +21,15 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
 
   render() {
     if (this.state.hasError) {
-      let friendly = this.state.errorMessage;
+      let friendly = 'An unexpected error interrupted your workspace. Please reload to continue.';
       try {
         const parsed = JSON.parse(this.state.errorMessage);
-        if (parsed && parsed.error) {
-          friendly = `Database sync error (${parsed.operationType || 'operation'}): ${parsed.error}`;
+        if (parsed && parsed.operationType) {
+          friendly =
+            'A cloud sync or permission check interrupted this action. Please reload and ensure you are signed in with a verified Google account.';
         }
       } catch {
-        // plain string message
+        // Keep generic friendly fallback without leaking internal stack or config details
       }
 
       return (

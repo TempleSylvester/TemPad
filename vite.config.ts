@@ -5,7 +5,27 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+const DEFAULT_APP_URL = 'https://ais-pre-bxyjirbajxmeena4sphqzh-191331884575.europe-west1.run.app';
+
+function resolveAppUrl(): string {
+  const raw = process.env.APP_URL?.trim();
+  if (!raw || raw === 'MY_APP_URL') {
+    return DEFAULT_APP_URL;
+  }
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.origin;
+    }
+  } catch {
+    // Fall back to default public URL if APP_URL is malformed
+  }
+  return DEFAULT_APP_URL;
+}
+
 export default defineConfig(() => {
+  const appUrl = resolveAppUrl();
+
   return {
     plugins: [
       react(),
@@ -18,6 +38,7 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
+          'og-image.png',
           'assets/aistudio/TemPad_Neon_Checkmark_Icon_af183147.png',
         ],
         manifest: {
@@ -56,6 +77,7 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          navigateFallbackDenylist: [/^\/(?:robots\.txt|sitemap\.xml)$/, /^\/__\/.*/],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -92,6 +114,43 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
+      {
+        name: 'inject-app-url-seo',
+        transformIndexHtml(html: string): string {
+          return appUrl === DEFAULT_APP_URL ? html : html.split(DEFAULT_APP_URL).join(appUrl);
+        },
+        configureServer(server) {
+          if (appUrl === DEFAULT_APP_URL) return;
+          server.middlewares.use((req, res, next) => {
+            if (req.url === '/robots.txt' || req.url === '/sitemap.xml') {
+              const filePath = path.resolve(__dirname, 'public', req.url.slice(1));
+              if (fs.existsSync(filePath)) {
+                const content = fs.readFileSync(filePath, 'utf-8').split(DEFAULT_APP_URL).join(appUrl);
+                res.setHeader(
+                  'Content-Type',
+                  req.url === '/sitemap.xml' ? 'application/xml; charset=utf-8' : 'text/plain; charset=utf-8'
+                );
+                res.end(content);
+                return;
+              }
+            }
+            next();
+          });
+        },
+        closeBundle(error?: Error): void {
+          if (error || appUrl === DEFAULT_APP_URL) {
+            return;
+          }
+          const distDir = path.resolve(__dirname, 'dist');
+          for (const fileName of ['robots.txt', 'sitemap.xml']) {
+            const targetPath = path.resolve(distDir, fileName);
+            if (fs.existsSync(targetPath)) {
+              const updated = fs.readFileSync(targetPath, 'utf-8').split(DEFAULT_APP_URL).join(appUrl);
+              fs.writeFileSync(targetPath, updated, 'utf-8');
+            }
+          }
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

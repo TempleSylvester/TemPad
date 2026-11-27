@@ -1,0 +1,731 @@
+import React, { useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Bell,
+  CheckCircle2,
+  Download,
+  Eye,
+  EyeOff,
+  HardDriveDownload,
+  HardDriveUpload,
+  Laptop,
+  LogOut,
+  Monitor,
+  Moon,
+  RefreshCw,
+  ShieldAlert,
+  Smartphone,
+  Sun,
+  Trash2,
+  User,
+} from 'lucide-react';
+import { useTemPad } from '../context/TemPadContext';
+import {
+  CURRENCIES,
+  DEFAULT_NAV_ORDER,
+  NAV_LABELS,
+  type CurrencyCode,
+  type DateFormatOption,
+  type JobSortOption,
+  type NavSectionId,
+  type ThemeMode,
+  type TimeFormatOption,
+} from '../types/tempad';
+import { formatDateTimeValue, getDeviceInfo } from '../utils/formatters';
+import { usePWAInstall } from '../hooks/usePWAInstall';
+import { ConfirmDialog } from './ConfirmDialog';
+
+export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = ({
+  onResetInstallDismissal,
+}) => {
+  const {
+    user,
+    profile,
+    preferences,
+    updateProfile,
+    updatePreferences,
+    signOut,
+    notifications,
+    exportBackupJSON,
+    importBackupJSON,
+    clearLocalCache,
+    deleteAccountAndData,
+    showToast,
+  } = useTemPad();
+
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const currentDevice = getDeviceInfo();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [displayName, setDisplayName] = useState(profile?.displayName || '');
+  const [photoURL, setPhotoURL] = useState(profile?.photoURL || '');
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  const [pendingImportText, setPendingImportText] = useState<string | null>(null);
+  const [confirmClearCache, setConfirmClearCache] = useState(false);
+  const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
+
+  const navOrder = preferences.navOrder?.length ? preferences.navOrder : DEFAULT_NAV_ORDER;
+  const hiddenNav = preferences.hiddenNavItems || [];
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!displayName.trim()) return;
+    setSavingProfile(true);
+    try {
+      await updateProfile({
+        displayName: displayName.trim(),
+        photoURL: photoURL.trim(),
+      });
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleMoveNav = (idx: number, dir: -1 | 1) => {
+    const nextIdx = idx + dir;
+    if (nextIdx < 0 || nextIdx >= navOrder.length) return;
+    const updated = [...navOrder];
+    const [moved] = updated.splice(idx, 1);
+    updated.splice(nextIdx, 0, moved);
+    updatePreferences({ navOrder: updated });
+  };
+
+  const handleToggleNavVisibility = (id: NavSectionId) => {
+    if (id === 'jobs') {
+      showToast({
+        type: 'warning',
+        title: 'My Jobs stays visible',
+        description: 'Your primary workspace section cannot be hidden.',
+      });
+      return;
+    }
+    const nextHidden = hiddenNav.includes(id)
+      ? hiddenNav.filter((item) => item !== id)
+      : [...hiddenNav, id];
+    updatePreferences({ hiddenNavItems: nextHidden });
+  };
+
+  const handleFileChosen = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (!parsed || parsed.app !== 'TemPad' || !Array.isArray(parsed.jobs)) {
+        showToast({
+          type: 'error',
+          title: 'Invalid backup file',
+          description: 'Please select a valid TemPad JSON backup export.',
+        });
+        return;
+      }
+      setPendingImportText(text);
+    } catch {
+      showToast({
+        type: 'error',
+        title: 'Could not read JSON file',
+      });
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  return (
+    <div className="space-y-6 pb-10">
+      <div>
+        <h1 className="font-display text-2xl font-bold tracking-tight text-[#18211B] dark:text-[#F2F5F2]">
+          Settings
+        </h1>
+        <p className="mt-1 text-xs text-[#65716A] dark:text-[#A5ADA7]">
+          Manage your profile, theme, notifications, workspace preferences, installation, and backups.
+        </p>
+      </div>
+
+      {/* 1. Profile */}
+      <section className="rounded-2xl bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] p-5 space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="font-display text-base font-bold text-[#18211B] dark:text-[#F2F5F2] flex items-center gap-2">
+            <User className="h-4 w-4 text-[#299E49] dark:text-[#62E66B]" />
+            Profile &amp; Google Account
+          </h2>
+          <button
+            type="button"
+            onClick={signOut}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#DCE3DE] dark:border-[#343B36] px-3 py-1.5 text-xs font-medium text-[#18211B] dark:text-[#F2F5F2] hover:bg-[#F6F8F6] dark:hover:bg-[#1B201D] cursor-pointer"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            Sign Out
+          </button>
+        </div>
+
+        <form onSubmit={handleSaveProfile} className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-[#65716A] dark:text-[#A5ADA7] mb-1">
+                Display Name
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={100}
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                className="w-full rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-3 py-2 text-xs text-[#18211B] dark:text-[#F2F5F2]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#65716A] dark:text-[#A5ADA7] mb-1">
+                Profile Picture URL
+              </label>
+              <input
+                type="url"
+                maxLength={1000}
+                value={photoURL}
+                onChange={(e) => setPhotoURL(e.target.value)}
+                placeholder="https://..."
+                className="w-full rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-3 py-2 text-xs text-[#18211B] dark:text-[#F2F5F2]"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <p className="text-xs text-[#65716A] dark:text-[#A5ADA7]">
+              Google Account: <span className="font-medium text-[#18211B] dark:text-[#F2F5F2]">{user?.email}</span>
+            </p>
+            <button
+              type="submit"
+              disabled={savingProfile}
+              className="rounded-xl bg-[#299E49] dark:bg-[#62E66B] px-4 py-2 text-xs font-semibold text-white dark:text-[#080B09] cursor-pointer"
+            >
+              {savingProfile ? 'Saving...' : 'Save Profile'}
+            </button>
+          </div>
+        </form>
+      </section>
+
+      {/* 2. Appearance */}
+      <section className="rounded-2xl bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] p-5 space-y-3">
+        <h2 className="font-display text-base font-bold text-[#18211B] dark:text-[#F2F5F2]">
+          Appearance
+        </h2>
+        <p className="text-xs text-[#65716A] dark:text-[#A5ADA7]">
+          Theme preference synchronizes across all devices signed into your Google account.
+        </p>
+        <div className="grid grid-cols-3 gap-2.5 max-w-md">
+          {(
+            [
+              { id: 'dark', label: 'Dark', icon: Moon },
+              { id: 'light', label: 'Light', icon: Sun },
+              { id: 'system', label: 'System Default', icon: Monitor },
+            ] as const
+          ).map((t) => {
+            const Icon = t.icon;
+            const active = preferences.theme === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => updatePreferences({ theme: t.id as ThemeMode })}
+                className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-medium transition cursor-pointer ${
+                  active
+                    ? 'border-[#299E49] dark:border-[#62E66B] bg-[#299E49]/10 dark:bg-[#62E66B]/12 text-[#299E49] dark:text-[#62E66B]'
+                    : 'border-[#DCE3DE] dark:border-[#343B36] bg-[#F6F8F6] dark:bg-[#1B201D] text-[#65716A] dark:text-[#A5ADA7]'
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+                <span>{t.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 3. Notifications */}
+      <section className="rounded-2xl bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] p-5 space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="font-display text-base font-bold text-[#18211B] dark:text-[#F2F5F2] flex items-center gap-2">
+            <Bell className="h-4 w-4 text-[#299E49] dark:text-[#62E66B]" />
+            Notifications &amp; Reminders
+          </h2>
+          {notifications.isSupported && (
+            <button
+              type="button"
+              onClick={() => notifications.requestPermission()}
+              className="rounded-xl border border-[#DCE3DE] dark:border-[#343B36] px-3 py-1.5 text-xs font-medium cursor-pointer"
+            >
+              Browser Permission: {notifications.permission}
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+          <label className="flex items-center justify-between rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] px-3.5 py-2.5 cursor-pointer">
+            <span>Enable notifications on this device</span>
+            <input
+              type="checkbox"
+              checked={notifications.localSettings.notificationsEnabled}
+              onChange={(e) =>
+                notifications.updateLocalSettings({ notificationsEnabled: e.target.checked })
+              }
+              className="accent-[#299E49] dark:accent-[#62E66B]"
+            />
+          </label>
+
+          <label className="flex items-center justify-between rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] px-3.5 py-2.5 cursor-pointer">
+            <span>Sound chime (local device)</span>
+            <input
+              type="checkbox"
+              checked={notifications.localSettings.soundEnabled}
+              onChange={(e) =>
+                notifications.updateLocalSettings({ soundEnabled: e.target.checked })
+              }
+              className="accent-[#299E49] dark:accent-[#62E66B]"
+            />
+          </label>
+
+          <label className="flex items-center justify-between rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] px-3.5 py-2.5 cursor-pointer">
+            <span>Vibration on mobile</span>
+            <input
+              type="checkbox"
+              checked={notifications.localSettings.vibrationEnabled}
+              onChange={(e) =>
+                notifications.updateLocalSettings({ vibrationEnabled: e.target.checked })
+              }
+              className="accent-[#299E49] dark:accent-[#62E66B]"
+            />
+          </label>
+
+          <div className="flex items-center justify-between rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] px-3.5 py-2">
+            <span>Default snooze (minutes)</span>
+            <select
+              value={preferences.defaultSnoozeMinutes}
+              onChange={(e) =>
+                updatePreferences({ defaultSnoozeMinutes: Number(e.target.value) })
+              }
+              className="rounded-lg bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] px-2 py-1 text-xs font-mono-num"
+            >
+              {[10, 15, 30, 60, 180].map((m) => (
+                <option key={m} value={m}>
+                  {m} min
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] p-3.5 space-y-2.5 text-xs">
+          <label className="flex items-center justify-between cursor-pointer">
+            <span className="font-medium">Quiet Hours (mute chimes &amp; popups)</span>
+            <input
+              type="checkbox"
+              checked={preferences.quietHoursEnabled}
+              onChange={(e) => updatePreferences({ quietHoursEnabled: e.target.checked })}
+              className="accent-[#299E49] dark:accent-[#62E66B]"
+            />
+          </label>
+          {preferences.quietHoursEnabled && (
+            <div className="flex items-center gap-3">
+              <div>
+                <span className="text-[11px] text-[#65716A] block mb-1">From</span>
+                <input
+                  type="time"
+                  value={preferences.quietHoursStart}
+                  onChange={(e) => updatePreferences({ quietHoursStart: e.target.value })}
+                  className="rounded-lg bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] px-2.5 py-1 font-mono-num"
+                />
+              </div>
+              <div>
+                <span className="text-[11px] text-[#65716A] block mb-1">To</span>
+                <input
+                  type="time"
+                  value={preferences.quietHoursEnd}
+                  onChange={(e) => updatePreferences({ quietHoursEnd: e.target.value })}
+                  className="rounded-lg bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] px-2.5 py-1 font-mono-num"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 4. Workspace & Navigation Customization */}
+      <section className="rounded-2xl bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] p-5 space-y-4">
+        <h2 className="font-display text-base font-bold text-[#18211B] dark:text-[#F2F5F2]">
+          Workspace Preferences
+        </h2>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div>
+            <label className="block text-[#65716A] dark:text-[#A5ADA7] mb-1">Currency</label>
+            <select
+              value={preferences.currency}
+              onChange={(e) => updatePreferences({ currency: e.target.value as CurrencyCode })}
+              className="w-full rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-3 py-2"
+            >
+              {CURRENCIES.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.symbol} {c.code} — {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[#65716A] dark:text-[#A5ADA7] mb-1">Date Format</label>
+            <select
+              value={preferences.dateFormat}
+              onChange={(e) =>
+                updatePreferences({ dateFormat: e.target.value as DateFormatOption })
+              }
+              className="w-full rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-3 py-2 font-mono-num"
+            >
+              <option value="DD/MM/YYYY">DD/MM/YYYY</option>
+              <option value="MM/DD/YYYY">MM/DD/YYYY</option>
+              <option value="YYYY-MM-DD">YYYY-MM-DD</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[#65716A] dark:text-[#A5ADA7] mb-1">Time Format</label>
+            <select
+              value={preferences.timeFormat}
+              onChange={(e) =>
+                updatePreferences({ timeFormat: e.target.value as TimeFormatOption })
+              }
+              className="w-full rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-3 py-2"
+            >
+              <option value="12h">12-hour (AM/PM)</option>
+              <option value="24h">24-hour</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[#65716A] dark:text-[#A5ADA7] mb-1">Default Job View</label>
+            <select
+              value={preferences.defaultJobView}
+              onChange={(e) =>
+                updatePreferences({ defaultJobView: e.target.value as 'list' | 'grid' })
+              }
+              className="w-full rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-3 py-2"
+            >
+              <option value="list">List View</option>
+              <option value="grid">Grid View</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[#65716A] dark:text-[#A5ADA7] mb-1">Default Sort</label>
+            <select
+              value={preferences.defaultSort}
+              onChange={(e) =>
+                updatePreferences({ defaultSort: e.target.value as JobSortOption })
+              }
+              className="w-full rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-3 py-2"
+            >
+              <option value="recent">Recently Added</option>
+              <option value="deadline">Deadline</option>
+              <option value="priority">Priority</option>
+              <option value="client">Client Name</option>
+              <option value="updated">Last Updated</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[#65716A] dark:text-[#A5ADA7] mb-1">
+              Backup Reminder Interval
+            </label>
+            <select
+              value={preferences.backupReminderDays}
+              onChange={(e) =>
+                updatePreferences({ backupReminderDays: Number(e.target.value) })
+              }
+              className="w-full rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-3 py-2"
+            >
+              <option value={0}>Off</option>
+              <option value={7}>Every 7 days</option>
+              <option value={14}>Every 14 days</option>
+              <option value={30}>Every 30 days</option>
+            </select>
+          </div>
+        </div>
+
+        {/* Navigation Customization */}
+        <div className="pt-3 border-t border-[#DCE3DE] dark:border-[#343B36] space-y-2.5">
+          <p className="text-xs font-semibold text-[#18211B] dark:text-[#F2F5F2]">
+            Sidebar Navigation Order &amp; Visibility
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {navOrder.map((id, idx) => {
+              const hidden = hiddenNav.includes(id);
+              return (
+                <div
+                  key={id}
+                  className="flex items-center justify-between rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] px-3 py-2 text-xs"
+                >
+                  <span className={hidden ? 'line-through text-[#929D95]' : ''}>
+                    {NAV_LABELS[id]}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleMoveNav(idx, -1)}
+                      disabled={idx === 0}
+                      className="p-1 text-[#65716A] disabled:opacity-30"
+                      title="Move up"
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleMoveNav(idx, 1)}
+                      disabled={idx === navOrder.length - 1}
+                      className="p-1 text-[#65716A] disabled:opacity-30"
+                      title="Move down"
+                    >
+                      <ArrowDown className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleNavVisibility(id)}
+                      className="p-1 text-[#65716A] hover:text-[#18211B] dark:hover:text-[#F2F5F2]"
+                      title={hidden ? 'Show' : 'Hide'}
+                    >
+                      {hidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* 5. App Installation (PWA) */}
+      <section className="rounded-2xl bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-base font-bold text-[#18211B] dark:text-[#F2F5F2] flex items-center gap-2">
+              <Smartphone className="h-4 w-4 text-[#299E49] dark:text-[#62E66B]" />
+              App Installation (Windows &amp; Android)
+            </h2>
+            <p className="text-xs text-[#65716A] dark:text-[#A5ADA7] mt-0.5">
+              Current device ({currentDevice.os} · {currentDevice.browser}):{' '}
+              <span className="font-semibold text-[#18211B] dark:text-[#F2F5F2]">
+                {isInstalled ? 'Installed (Standalone App)' : 'Running in Browser'}
+              </span>
+            </p>
+          </div>
+
+          {isInstalled ? (
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#299E49] dark:text-[#62E66B]">
+              <CheckCircle2 className="h-4 w-4" />
+              Installed on this device
+            </span>
+          ) : isInstallable ? (
+            <button
+              type="button"
+              onClick={async () => {
+                const res = await install();
+                if (res === 'accepted') {
+                  showToast({ type: 'success', title: 'TemPad installed!' });
+                }
+              }}
+              className="inline-flex items-center gap-2 rounded-xl bg-[#299E49] dark:bg-[#62E66B] px-4 py-2 text-xs font-semibold text-white dark:text-[#080B09] cursor-pointer"
+            >
+              <Download className="h-4 w-4" />
+              Install TemPad
+            </button>
+          ) : null}
+        </div>
+
+        <div className="rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] p-3.5 text-xs text-[#65716A] dark:text-[#A5ADA7] space-y-1.5">
+          <p className="font-semibold text-[#18211B] dark:text-[#F2F5F2]">
+            Browser Installation Guide
+          </p>
+          <p>
+            • <strong className="text-[#18211B] dark:text-[#F2F5F2]">Windows (Chrome / Edge):</strong>{' '}
+            Click &ldquo;Install TemPad&rdquo; above or use the install icon in your browser&apos;s address bar to pin TemPad to your Start Menu and taskbar.
+          </p>
+          <p>
+            • <strong className="text-[#18211B] dark:text-[#F2F5F2]">Android (Chrome / Edge):</strong>{' '}
+            Tap &ldquo;Install TemPad&rdquo; or open the browser menu and tap &ldquo;Install app&rdquo; / &ldquo;Add to Home screen&rdquo;.
+          </p>
+          {isIOS && (
+            <p>
+              • <strong className="text-[#18211B] dark:text-[#F2F5F2]">iPhone / iPad (Safari):</strong>{' '}
+              Tap the Share icon and choose &ldquo;Add to Home Screen&rdquo;.
+            </p>
+          )}
+        </div>
+
+        {(preferences.installPromptDismissed || preferences.installPromptDisabled) && !isInstalled && (
+          <button
+            type="button"
+            onClick={async () => {
+              await updatePreferences({
+                installPromptDismissed: false,
+                installPromptDisabled: false,
+              });
+              onResetInstallDismissal();
+              showToast({ type: 'info', title: 'Installation prompt re-enabled' });
+            }}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#299E49] dark:text-[#62E66B] hover:underline cursor-pointer"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Re-enable automatic installation reminder popup
+          </button>
+        )}
+      </section>
+
+      {/* 6. Data Management, Backup & Restore */}
+      <section className="rounded-2xl bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] p-5 space-y-4">
+        <h2 className="font-display text-base font-bold text-[#18211B] dark:text-[#F2F5F2] flex items-center gap-2">
+          <Laptop className="h-4 w-4 text-[#299E49] dark:text-[#62E66B]" />
+          Data Management &amp; Backup
+        </h2>
+
+        {preferences.lastBackupAt && (
+          <p className="text-xs text-[#65716A] dark:text-[#A5ADA7]">
+            Last backup exported:{' '}
+            <span className="font-mono-num">
+              {formatDateTimeValue(
+                preferences.lastBackupAt,
+                preferences.dateFormat,
+                preferences.timeFormat
+              )}
+            </span>
+          </p>
+        )}
+
+        <div className="flex flex-wrap gap-2.5">
+          <button
+            type="button"
+            onClick={exportBackupJSON}
+            className="inline-flex items-center gap-2 rounded-xl bg-[#299E49] dark:bg-[#62E66B] px-4 py-2 text-xs font-semibold text-white dark:text-[#080B09] cursor-pointer"
+          >
+            <HardDriveDownload className="h-4 w-4" />
+            Export JSON Backup
+          </button>
+
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex items-center gap-2 rounded-xl border border-[#DCE3DE] dark:border-[#343B36] px-4 py-2 text-xs font-medium text-[#18211B] dark:text-[#F2F5F2] hover:bg-[#F6F8F6] dark:hover:bg-[#1B201D] cursor-pointer"
+          >
+            <HardDriveUpload className="h-4 w-4" />
+            Import / Restore Backup
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="application/json,.json"
+            onChange={handleFileChosen}
+            className="hidden"
+          />
+
+          <button
+            type="button"
+            onClick={() => setConfirmClearCache(true)}
+            className="inline-flex items-center gap-2 rounded-xl border border-[#DCE3DE] dark:border-[#343B36] px-4 py-2 text-xs font-medium text-[#65716A] dark:text-[#A5ADA7] hover:text-[#18211B] dark:hover:text-[#F2F5F2] cursor-pointer"
+          >
+            <RefreshCw className="h-4 w-4" />
+            Clear Local Cache
+          </button>
+        </div>
+
+        <div className="pt-4 border-t border-[#DCE3DE] dark:border-[#343B36] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-xs">
+            <p className="font-semibold text-red-500 flex items-center gap-1.5">
+              <ShieldAlert className="h-4 w-4" />
+              Danger Zone
+            </p>
+            <p className="text-[#65716A] dark:text-[#A5ADA7] mt-0.5">
+              Permanently erase all jobs, tasks, notes, reminders, and profile records from TemPad.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setConfirmDeleteAccount(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/40 px-4 py-2 text-xs font-semibold text-red-500 hover:bg-red-500/10 shrink-0 cursor-pointer"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            Delete Account Data
+          </button>
+        </div>
+      </section>
+
+      {/* Import Merge vs Replace Confirmation */}
+      {pendingImportText && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] p-6 shadow-xl space-y-4">
+            <h3 className="font-display text-base font-bold text-[#18211B] dark:text-[#F2F5F2]">
+              Choose Restore Strategy
+            </h3>
+            <p className="text-xs text-[#65716A] dark:text-[#A5ADA7] leading-relaxed">
+              Would you like to merge this backup into your existing records, or replace your current workspace data?
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const text = pendingImportText;
+                  setPendingImportText(null);
+                  await importBackupJSON(text, 'merge');
+                }}
+                className="flex-1 rounded-xl bg-[#299E49] dark:bg-[#62E66B] px-4 py-2.5 text-xs font-semibold text-white dark:text-[#080B09] cursor-pointer"
+              >
+                Merge Safely
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const text = pendingImportText;
+                  setPendingImportText(null);
+                  await importBackupJSON(text, 'replace');
+                }}
+                className="flex-1 rounded-xl bg-red-600 px-4 py-2.5 text-xs font-semibold text-white cursor-pointer"
+              >
+                Replace Existing
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingImportText(null)}
+                className="rounded-xl border border-[#DCE3DE] dark:border-[#343B36] px-4 py-2.5 text-xs font-medium cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={confirmClearCache}
+        title="Clear Local Cache?"
+        description="This clears local offline browser caches and local UI preferences on this device. Your cloud data in Firestore stays safe."
+        confirmLabel="Clear Cache"
+        onCancel={() => setConfirmClearCache(false)}
+        onConfirm={() => {
+          setConfirmClearCache(false);
+          clearLocalCache();
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmDeleteAccount}
+        title="Delete All TemPad Data?"
+        description="This will permanently delete your profile, jobs, checklists, notes, tasks, reminders, and activity from Cloud Firestore. Export a backup first if you want a copy."
+        confirmLabel="Delete Everything"
+        destructive
+        onCancel={() => setConfirmDeleteAccount(false)}
+        onConfirm={() => {
+          setConfirmDeleteAccount(false);
+          deleteAccountAndData();
+        }}
+      />
+    </div>
+  );
+};

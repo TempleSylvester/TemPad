@@ -1,0 +1,6 @@
+{
+  "name": "TemPad",
+  "description": "Your work. Your clients. Your space. Personal client management, task tracking, and productivity workspace.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

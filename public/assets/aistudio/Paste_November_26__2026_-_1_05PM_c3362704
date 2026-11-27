@@ -1,0 +1,1239 @@
+# PROJECT: TEMPAD
+## Personal Client Management, Task Tracking & Productivity Application
+
+Build a complete, polished, responsive, HTML-based personal productivity and client management application called **TemPad**.
+
+TemPad is a personal workspace designed to help a creative professional manage clients, projects, deadlines, reminders, daily tasks, notes and work progress from one organized interface.
+
+The application must be functional, interactive, installable and connected to a cloud database.
+
+This is not just a dashboard design or a static prototype. Build a working application with persistent data, Google authentication, cross-device synchronization, offline support and a complete user interface.
+
+---
+
+# 1. IMPORTANT PROJECT REQUIREMENTS
+
+The application must follow these requirements:
+
+- Build the frontend using HTML, CSS and JavaScript.
+- Keep the architecture lightweight, modular and maintainable.
+- Make the application accessible through a shareable web address.
+- Implement Google authentication.
+- Use Firebase Authentication for user sign-in.
+- Use Cloud Firestore as the shared database.
+- Support installation as a Progressive Web App (PWA).
+- Support Windows desktop and Android phone installation.
+- Synchronize user information across all devices signed into the same Google account.
+- Support offline access and synchronization when internet connectivity returns.
+- Ensure each Google account has a private, separate workspace.
+- Include light and dark themes.
+- Make the interface fully responsive.
+
+Do not build the application as an Android-only APK or a Windows-only desktop application.
+
+The primary deliverable is an HTML-based web application that can be opened in a browser, shared through a link and installed on supported devices.
+
+The project can contain multiple supporting files such as HTML, CSS, JavaScript, manifest, service worker and Firebase configuration files. Do not force everything into one physical HTML file if doing so compromises authentication, installation, security or synchronization.
+
+---
+
+# 2. APP IDENTITY AND BRANDING
+
+Application name: **TemPad**
+
+Use the application logo that will be uploaded alongside this prompt.
+
+IMPORTANT LOGO INSTRUCTIONS:
+
+- Use the uploaded logo as the official TemPad application logo.
+- Do not redesign, distort, recolour or replace the uploaded logo without permission.
+- Preserve its proportions and original appearance.
+- Use it in the sidebar, login screen, installation icon where suitable, loading screen and other appropriate brand locations.
+- If multiple icon sizes are required for PWA installation, create properly proportioned versions from the uploaded logo.
+- Do not substitute a random icon or generate a different logo.
+
+Application positioning:
+
+TemPad is a personal creative-work command centre for organizing clients, projects, deadlines, reminders and everyday responsibilities.
+
+Suggested short description:
+
+"Your work. Your clients. Your space."
+
+---
+
+# 3. VISUAL DESIGN AND INTERFACE DIRECTION
+
+Use the uploaded interface screenshot as the primary visual reference.
+
+Study its layout, visual hierarchy, spacing, panel arrangement, border treatments, background colours, typography and overall visual language.
+
+Do not copy the reference application's branding or content. Apply its interface direction to TemPad's own functionality.
+
+## Visual characteristics
+
+- Modern, premium, minimalist productivity interface.
+- Dark charcoal and near-black surfaces.
+- Subtle grey borders and dividers.
+- Soft rounded corners.
+- Green accent colour for important actions, active states and highlights.
+- Clean, readable typography.
+- Subtle shadows and carefully controlled glow effects.
+- Compact but comfortable spacing.
+- Smooth transitions and restrained animations.
+- Strong visual hierarchy.
+- Avoid excessive gradients, unnecessary decorations and oversized cards.
+
+The interface should feel like a professional desktop productivity application.
+
+## Colour system
+
+DARK MODE:
+
+- Main application background: near-black charcoal (#080B09).
+- Primary panels: dark charcoal (#141715).
+- Secondary surfaces: #1B201D.
+- Elevated surfaces: #222824.
+- Borders: subtle charcoal grey (#343B36).
+- Primary text: #F2F5F2.
+- Secondary text: #A5ADA7.
+- Muted text: #737D76.
+- Primary accent: vibrant green (#62E66B).
+- Accent hover: slightly brighter green.
+- Success: green.
+- Warning: amber.
+- Error/urgent: red.
+
+LIGHT MODE:
+
+- Main background: very light grey-green (#F1F5F2).
+- Primary panels: white (#FFFFFF).
+- Secondary surfaces: #F6F8F6.
+- Borders: #DCE3DE.
+- Primary text: #18211B.
+- Secondary text: #65716A.
+- Muted text: #929D95.
+- Primary accent: green (#299E49).
+- Maintain clear contrast and readable text.
+
+All interface elements must adapt properly when the theme changes.
+
+## Theme switcher
+
+Include a theme control in the top navigation or settings.
+
+Options:
+- Dark
+- Light
+- System Default
+
+The selected theme must:
+- Apply immediately.
+- Persist after refreshing or reopening the app.
+- Synchronize across devices as part of the user's account preferences.
+- Allow the user to change it whenever necessary.
+
+Do not make light mode a simple colour inversion. Design it deliberately so it looks equally polished.
+
+---
+
+# 4. APPLICATION LAYOUT
+
+Use a desktop-first interface inspired by the uploaded reference.
+
+The main interface should have three functional areas:
+
+## A. LEFT SIDEBAR
+
+A compact, vertically arranged navigation sidebar.
+
+At the top:
+- TemPad logo.
+- App name.
+- Sidebar collapse/expand control.
+
+Profile section:
+- User avatar.
+- User display name.
+- Settings shortcut.
+
+Search:
+- Search across clients, jobs and tasks.
+
+Navigation:
+
+1. Overview
+2. My Jobs
+3. Priority
+4. Upcoming
+5. Reminders
+6. Sticky Notes
+7. Quick Tasks
+8. Completed
+9. Archive
+
+At the bottom:
+- Settings.
+- Connected Devices.
+- Help / About.
+
+The sidebar should support collapsing to an icon-only view on desktop.
+
+On mobile, convert it into a responsive navigation drawer or compact bottom navigation.
+
+The user should be able to customize navigation by rearranging, hiding or showing supported navigation items.
+
+## B. CENTRAL WORKSPACE
+
+This is the main working area.
+
+It should display the content of whichever section is selected.
+
+The default page should be **My Jobs** or the user's main workspace.
+
+Prioritize client and project names visually.
+
+Client/job names must be prominent and easy to scan. Secondary information such as status, category, priority and deadlines should be smaller.
+
+Avoid turning the main page into a dashboard overloaded with statistics.
+
+## C. RIGHT-SIDE CONTEXT PANEL
+
+Create an optional contextual panel inspired by the right-hand panel in the reference image.
+
+This panel should display useful information depending on the current section.
+
+Examples:
+- Quick tools.
+- Upcoming deadlines.
+- Priority jobs.
+- Recent activity.
+- Project shortcuts.
+- Quick reminders.
+- Selected job information.
+- Workspace tips.
+
+The panel must be collapsible.
+
+When closed, the central workspace should expand to use the available space.
+
+On smaller screens, this panel should become a slide-in drawer or bottom sheet.
+
+---
+
+# 5. AUTHENTICATION AND PERSONALIZED FIRST-TIME SETUP
+
+Implement Google authentication using Firebase Authentication.
+
+## Login screen
+
+Create a clean, branded login screen.
+
+Display:
+- TemPad logo.
+- TemPad application name.
+- Short welcoming message.
+- Continue with Google button.
+- Brief privacy statement.
+
+Do not require a separate password created specifically for TemPad when Google authentication is used.
+
+## First-time login
+
+When a user signs in for the first time:
+
+1. Authenticate the Google account.
+2. Check whether a TemPad profile already exists for that account.
+3. If no profile exists, display a short onboarding screen.
+4. Ask the user what name they would like TemPad to use.
+5. Allow an optional profile picture.
+6. Save the profile.
+7. Open the personalized workspace.
+
+Example greeting:
+
+"Good morning, [User's Name]."
+
+The display name must be editable in Settings.
+
+If the account already has a profile, do not repeat onboarding unnecessarily.
+
+## Account privacy
+
+Each user's data must be isolated.
+
+A signed-in user must only be able to access their own:
+- Clients.
+- Jobs.
+- Tasks.
+- Notes.
+- Reminders.
+- Attachments metadata.
+- Preferences.
+- Activity history.
+- Payment records.
+
+Implement proper Firestore security rules using the authenticated user's UID.
+
+Never expose Firebase administrative credentials or private service account keys in frontend code.
+
+---
+
+# 6. MAIN WORKSPACE — MY JOBS
+
+This is one of the most important sections.
+
+The purpose is to let the user quickly record a client or project name and later open it to manage all associated work.
+
+## Main screen
+
+Display:
+- Personalized greeting.
+- Current date.
+- Search bar.
+- Add New Job button.
+- Job list.
+- Filter controls.
+
+Filters:
+- All.
+- Active.
+- Not Started.
+- In Progress.
+- Awaiting Client.
+- Completed.
+
+Allow sorting by:
+- Recently added.
+- Deadline.
+- Priority.
+- Client name.
+- Last updated.
+
+## Job cards
+
+Each job card should display:
+
+- Client name or project name.
+- Job title.
+- Category.
+- Status.
+- Priority.
+- Deadline, if available.
+- Small progress indicator, if a checklist exists.
+
+Client and job names should be the most prominent text.
+
+Avoid displaying too many details on each card.
+
+Actions available on each card:
+
+- Open.
+- Edit.
+- Mark completed.
+- Change priority.
+- Pin.
+- Duplicate.
+- Archive.
+- Delete.
+
+Use a three-dot menu for secondary actions.
+
+Desktop users can access quick actions on hover. Mobile users must have equivalent tap-accessible controls.
+
+---
+
+# 7. ADD NEW JOB
+
+Provide a quick-entry form.
+
+The user must be able to create a job by entering only a client or project name.
+
+Additional information must be optional.
+
+Fields:
+
+1. Client / Project Name — required.
+2. Job Title.
+3. Description.
+4. Category.
+5. Priority.
+6. Status.
+7. Start Date.
+8. Deadline.
+9. Reminder Date and Time.
+10. Client Phone Number.
+11. Client Email.
+12. WhatsApp Contact.
+13. Budget / Agreed Price.
+14. Notes.
+15. Reference Links.
+
+Categories should include:
+- Logo Design.
+- Brand Identity.
+- Flyer Design.
+- Social Media Design.
+- Website Design.
+- UI/UX.
+- Printing.
+- Photo Editing.
+- Motion Graphics.
+- Video Editing.
+- Other.
+
+Priority:
+- Low.
+- Normal.
+- High.
+- Urgent.
+
+Status:
+- Not Started.
+- In Progress.
+- Awaiting Client.
+- Completed.
+
+After saving, the new job should immediately appear in the job list and synchronize with the cloud.
+
+---
+
+# 8. INDIVIDUAL JOB WORKSPACE
+
+When a user clicks a client or job, open a dedicated detail page.
+
+This page should be a complete workspace for that particular project.
+
+Include the following sections:
+
+## Job Overview
+
+- Client name.
+- Job title.
+- Description.
+- Category.
+- Priority.
+- Status.
+- Start date.
+- Deadline.
+- Budget.
+- Contact information.
+
+## Task Checklist
+
+Allow the user to create, edit, delete and reorder subtasks.
+
+Each subtask should have:
+- Task title.
+- Optional description.
+- Completion checkbox.
+- Optional due date.
+
+Automatically calculate completion percentage.
+
+Example branding checklist:
+- Research.
+- Moodboard.
+- Logo concepts.
+- Logo refinement.
+- Colour selection.
+- Typography.
+- Mockups.
+- Presentation.
+- Client approval.
+- Final delivery.
+
+Do not force this checklist on every job. Let users create their own.
+
+## Project Progress
+
+Show:
+- Total subtasks.
+- Completed subtasks.
+- Remaining subtasks.
+- Completion percentage.
+
+## Project Notes
+
+Provide an editable notes area for project-specific information.
+
+## Activity Timeline
+
+Record important actions:
+- Job created.
+- Status changed.
+- Priority changed.
+- Deadline changed.
+- Checklist item completed.
+- Note added.
+- Job completed.
+- Job reopened.
+
+Display activity in chronological order.
+
+## Attachments and References
+
+Allow users to attach or link relevant project materials where supported.
+
+Support:
+- Reference links.
+- File names and descriptions.
+- Image previews where available.
+
+Use secure cloud file storage only when configured and supported. Do not pretend that a file has been uploaded if it has only been selected locally.
+
+## Client Contact Shortcuts
+
+Where contact information exists, provide:
+- Call.
+- Email.
+- WhatsApp.
+
+---
+
+# 9. PRIORITY MANAGEMENT
+
+Create a dedicated Priority section.
+
+Show jobs grouped by:
+
+- Urgent.
+- High.
+- Normal.
+- Low.
+
+Urgent and high-priority jobs should be visually distinguishable.
+
+Allow the user to change priority without opening the full job page.
+
+Provide sorting by deadline and date created.
+
+---
+
+# 10. REMINDERS AND NOTIFICATIONS
+
+Create a dedicated reminder system.
+
+Users should be able to create reminders for:
+- Starting a project.
+- Meeting a deadline.
+- Following up with a client.
+- Collecting payment.
+- Sending a design.
+- Making revisions.
+- Completing a task.
+- Any custom activity.
+
+## Reminder settings
+
+Allow:
+- Date.
+- Time.
+- Reminder title.
+- Description.
+- Related client/job.
+- Repeat interval.
+- Snooze.
+- Completion.
+
+## Repeated alerts
+
+For important jobs, allow configurable repeated reminders:
+
+- Every 30 minutes.
+- Every 1 hour.
+- Every 2 hours.
+- Every 3 hours.
+- Every 6 hours.
+- Custom interval.
+
+Allow the reminder to repeat until:
+- The task is completed.
+- The user snoozes it.
+- The user disables it.
+
+Provide snooze options:
+- 10 minutes.
+- 30 minutes.
+- 1 hour.
+- 3 hours.
+- Tomorrow morning.
+- Custom.
+
+When a reminder is triggered, provide actions:
+- Open Job.
+- Snooze.
+- Mark Done.
+
+## Deadline indicators
+
+Display useful labels:
+- Due today.
+- Due tomorrow.
+- Due in 3 days.
+- Due in 2 hours.
+- Overdue.
+- Completed.
+
+## Awaiting Client Follow-ups
+
+When a job has the status Awaiting Client, allow the user to schedule a follow-up reminder.
+
+Examples:
+- Follow up on design approval.
+- Ask for feedback.
+- Request outstanding payment.
+- Confirm project details.
+
+## Notification reliability
+
+Implement browser/PWA notifications where supported and permission is granted.
+
+Use device-local scheduling where appropriate.
+
+Do not promise that ordinary browser timers will deliver precise alarms when the browser is closed or the device is restarted.
+
+Make reminder settings synchronize through Firestore, but manage actual notification delivery separately on each device.
+
+Avoid duplicate notifications.
+
+Provide a notification settings page where users can control permissions and delivery preferences.
+
+---
+
+# 11. UPCOMING AND DEADLINES
+
+Create an Upcoming section.
+
+Display upcoming work in chronological order.
+
+Provide:
+- Today.
+- Tomorrow.
+- This Week.
+- Later.
+- Overdue.
+
+Include a calendar view and a compact list view.
+
+Clicking an item should open its associated job.
+
+Allow users to reschedule deadlines.
+
+---
+
+# 12. STICKY NOTES
+
+Create a separate Sticky Notes section.
+
+This is for quick ideas, random thoughts and information that does not necessarily belong to a client project.
+
+Features:
+- Create.
+- Edit.
+- Delete.
+- Pin.
+- Archive.
+- Search.
+- Change colour.
+- Add reminder.
+- Mark completed.
+- Convert note into a job.
+
+Use a tasteful selection of colours:
+- Pastel yellow.
+- Soft blue.
+- Soft green.
+- Light pink.
+- Lavender.
+- Cream.
+
+Display notes in a flexible grid.
+
+Allow users to rearrange notes where practical.
+
+Make the notes visually distinct from the main job cards.
+
+---
+
+# 13. QUICK TASKS
+
+Create a section for personal tasks that are not necessarily tied to a client.
+
+Examples:
+- Update portfolio.
+- Publish a design.
+- Reply to an email.
+- Research a project.
+- Pay a bill.
+
+Features:
+- Quick task creation.
+- Completion checkbox.
+- Optional deadline.
+- Optional reminder.
+- Priority.
+- Categories.
+- Search and filters.
+
+Allow conversion of a quick task into a full client job.
+
+---
+
+# 14. COMPLETED JOBS AND ARCHIVE
+
+Completed jobs should not disappear permanently.
+
+Create:
+- Completed Jobs.
+- Archived Jobs.
+
+Allow users to:
+- Reopen a completed job.
+- Restore an archived job.
+- Permanently delete a job after confirmation.
+- Search historical jobs.
+
+Preserve useful project history.
+
+---
+
+# 15. OVERVIEW
+
+Create a secondary Overview section.
+
+Keep it useful but visually restrained.
+
+Display:
+- Active jobs.
+- Pending jobs.
+- Completed jobs.
+- Overdue jobs.
+- Upcoming deadlines.
+- Today's tasks.
+- Recent activity.
+
+Use compact statistics and simple visualizations.
+
+Do not allow this page to overpower the main job list.
+
+---
+
+# 16. OPTIONAL PAYMENT TRACKER
+
+Include a lightweight payment tracking feature within individual jobs.
+
+Fields:
+- Quoted Amount.
+- Agreed Amount.
+- Amount Paid.
+- Outstanding Balance.
+- Payment Status.
+
+Automatically calculate outstanding balance.
+
+Payment status:
+- Not Paid.
+- Deposit Paid.
+- Partially Paid.
+- Fully Paid.
+
+Allow payment reminders.
+
+Use the user's preferred currency, with Nigerian Naira (₦) available as the default option.
+
+---
+
+# 17. QUICK CAPTURE BUTTON
+
+Provide a floating or easily accessible Quick Capture button.
+
+When clicked, show:
+
+1. Add Client Job.
+2. Add Quick Task.
+3. Add Sticky Note.
+4. Add Reminder.
+
+The purpose is to allow users to capture information quickly without navigating through multiple pages.
+
+---
+
+# 18. GOOGLE CLOUD SYNCHRONIZATION
+
+This is a critical requirement.
+
+Use Firebase Authentication and Cloud Firestore.
+
+Every user's records must be associated with their authenticated Firebase UID.
+
+Suggested database structure:
+
+users/{uid}
+users/{uid}/profile
+users/{uid}/jobs/{jobId}
+users/{uid}/tasks/{taskId}
+users/{uid}/notes/{noteId}
+users/{uid}/reminders/{reminderId}
+users/{uid}/activity/{activityId}
+users/{uid}/preferences/{preferenceId}
+
+Adapt the structure where appropriate.
+
+## Synchronization behaviour
+
+The same Google account must be able to sign in on:
+- Windows PC.
+- Android phone.
+- Other supported devices.
+
+All devices should display the same:
+- Client records.
+- Jobs.
+- Job descriptions.
+- Statuses.
+- Priorities.
+- Deadlines.
+- Checklists.
+- Progress.
+- Notes.
+- Reminders.
+- Sticky notes.
+- Quick tasks.
+- Payment records.
+- Activity history.
+- Archive.
+- User profile.
+- Shared application preferences.
+
+When a user changes a job on one device, the update should appear on other connected devices.
+
+Use Firestore real-time listeners where appropriate.
+
+Implement:
+- Offline persistence.
+- Pending write handling.
+- Synchronization indicators.
+- Conflict handling.
+- Error recovery.
+- Loading states.
+
+Never silently overwrite newer information with stale data.
+
+Device-specific settings should remain local where appropriate:
+- Notification permissions.
+- Local sound preferences.
+- Vibration.
+- Device installation state.
+- Device name.
+- Notification delivery capabilities.
+
+Do not synchronize installation state as though all devices share the same installation.
+
+---
+
+# 19. OFFLINE FUNCTIONALITY
+
+The application should remain useful without an internet connection.
+
+Allow users to:
+- View previously synchronized jobs.
+- View notes.
+- Edit available records.
+- Complete checklist items.
+- Create tasks.
+- Update information.
+
+Queue local changes and synchronize them when connectivity returns.
+
+Show a clear connection status:
+- Online.
+- Offline.
+- Syncing.
+- Synced.
+- Sync Error.
+
+Use IndexedDB and Firestore offline capabilities appropriately.
+
+Do not claim that newly created information has reached the cloud while the device is offline.
+
+---
+
+# 20. APP INSTALLATION AND DESKTOP SHORTCUT
+
+Implement the application as an installable Progressive Web App.
+
+The user should be able to install TemPad on supported Windows and Android devices.
+
+## First-time installation popup
+
+After the user's first successful login and onboarding, display an attractive installation popup.
+
+Suggested heading:
+
+"Keep TemPad Close."
+
+Suggested description:
+
+"Install TemPad on your device for quick access to your personal workspace."
+
+Buttons:
+- Install App.
+- Maybe Later.
+- Close (X).
+- Don't Show Again.
+
+Behaviour:
+- Show the popup only when installation is available and the app is not already installed.
+- If dismissed, do not repeatedly interrupt the user.
+- Remember the dismissal preference.
+- If Don't Show Again is selected, disable future automatic popups.
+- Allow the user to re-enable the popup from Settings.
+
+## Settings installation section
+
+Create an App Installation section containing:
+
+- Install TemPad button.
+- Installation status.
+- Browser compatibility information.
+- Installation instructions.
+- Re-enable installation reminder option.
+
+If the app is already installed, show an appropriate installed state.
+
+## Platform behaviour
+
+Windows:
+- Support compatible Chrome and Edge installation.
+- Install as a standalone desktop app.
+- Provide an application icon.
+- Allow access from the Start Menu and taskbar.
+
+Android:
+- Support compatible browser installation.
+- Add TemPad to the home screen.
+- Open in standalone app mode where supported.
+
+Other devices:
+- Provide suitable browser installation instructions.
+
+Use:
+- Web app manifest.
+- Service worker.
+- Appropriate application icons.
+- Standalone display mode.
+- Responsive layout.
+
+Use browser-supported installation mechanisms.
+
+Do not claim that installation has succeeded before confirmation.
+
+The installation popup preference may synchronize between devices, but installation status must be detected independently on each device.
+
+---
+
+# 21. CONNECTED DEVICES
+
+Create a Connected Devices page in Settings.
+
+Show:
+- Current device.
+- Device type.
+- Browser.
+- Last synchronization.
+- Connection status.
+- Installation status.
+
+Where supported, allow users to review and revoke authenticated sessions or devices through an appropriate secure authentication flow.
+
+Do not display fabricated device information.
+
+---
+
+# 22. SETTINGS
+
+Create a comprehensive but organized Settings section.
+
+Include:
+
+## Profile
+- Display name.
+- Profile picture.
+- Google account information.
+
+## Appearance
+- Dark mode.
+- Light mode.
+- System default.
+- Accent preference if supported.
+
+## Notifications
+- Enable/disable notifications.
+- Reminder preferences.
+- Sound preferences.
+- Quiet hours.
+- Default snooze duration.
+
+## Workspace
+- Default job view.
+- Default sorting.
+- Navigation customization.
+- Date format.
+- Time format.
+- Currency.
+
+## Installation
+- Install TemPad.
+- Installation status.
+- Installation popup preferences.
+
+## Connected Devices
+- Current device.
+- Other authenticated sessions where supported.
+- Synchronization status.
+
+## Data Management
+- Export backup.
+- Import backup.
+- Restore data.
+- Clear local cache.
+- Delete account and associated data.
+
+Include confirmation dialogs for destructive actions.
+
+---
+
+# 23. BACKUP AND RESTORE
+
+Provide a reliable data backup system.
+
+Allow users to:
+- Export all their records into a JSON backup.
+- Import a previously exported backup.
+- Restore jobs, tasks, notes, reminders and preferences.
+- Receive an optional backup reminder.
+
+Validate imported files before applying them.
+
+Never overwrite existing records without an appropriate confirmation or safe merge strategy.
+
+---
+
+# 24. RESPONSIVE DESIGN
+
+The application must work properly across:
+
+- Large desktop monitors.
+- Windows laptops.
+- Tablets.
+- Android phones.
+- Other modern mobile browsers.
+
+Desktop:
+- Three-panel interface where space permits.
+- Collapsible sidebar.
+- Expandable right contextual panel.
+
+Mobile:
+- Single-column workspace.
+- Compact top navigation.
+- Drawer or bottom navigation.
+- Slide-in detail panels.
+- Touch-friendly buttons.
+- No hover-dependent functionality.
+
+Ensure that tables, forms, job cards, calendars and menus adapt correctly.
+
+---
+
+# 25. INTERACTION AND EXPERIENCE REQUIREMENTS
+
+Every visible button and interactive element must have a working function.
+
+Implement:
+- Smooth page transitions.
+- Loading indicators.
+- Confirmation dialogs.
+- Toast notifications.
+- Empty states.
+- Error states.
+- Success feedback.
+- Search.
+- Filtering.
+- Sorting.
+- Form validation.
+- Keyboard accessibility.
+
+Provide useful empty states, for example:
+
+"No active jobs yet. Add your first client to get started."
+
+Use subtle animations rather than excessive motion.
+
+Avoid:
+- Fake buttons.
+- Non-functional navigation.
+- Placeholder charts presented as real information.
+- Hardcoded client records.
+- Fake synchronization.
+- Simulated Google authentication.
+- Data that disappears after refreshing.
+
+---
+
+# 26. SECURITY AND DATA PROTECTION
+
+Implement proper security practices.
+
+- Use Firebase Authentication.
+- Restrict Firestore access to the authenticated user's records.
+- Create and test Firestore security rules.
+- Never expose administrative credentials.
+- Use HTTPS hosting.
+- Validate user input.
+- Sanitize displayed user-generated content.
+- Protect backup and restore operations.
+- Provide account deletion and data export functionality.
+
+Do not make the application publicly readable.
+
+---
+
+# 27. FREE-TIER AND COST REQUIREMENTS
+
+The application should be designed to operate using free services wherever practical.
+
+Use:
+- Firebase Spark plan where supported.
+- Firebase Authentication.
+- Cloud Firestore within free quotas.
+- Firebase Hosting within free quotas.
+
+Avoid paid services and paid APIs unless explicitly approved.
+
+Do not enable billing automatically.
+
+Do not introduce unnecessary AI APIs, paid notification providers or paid third-party dependencies.
+
+If a feature requires a service that may incur charges, explain that clearly before implementing it.
+
+Keep attachments and storage usage controlled. Do not assume Firebase Storage is free for every project configuration.
+
+---
+
+# 28. DEVELOPMENT APPROACH
+
+Build the application in clear stages.
+
+STAGE 1 — FOUNDATION
+- Project structure.
+- TemPad branding.
+- Login screen.
+- Google authentication.
+- First-time onboarding.
+- Responsive layout.
+- Dark and light themes.
+
+STAGE 2 — CORE WORKSPACE
+- Sidebar navigation.
+- My Jobs.
+- Add Job.
+- Edit Job.
+- Delete Job.
+- Search.
+- Filters.
+- Individual job workspace.
+
+STAGE 3 — PRODUCTIVITY FEATURES
+- Checklists.
+- Progress tracking.
+- Priority.
+- Deadlines.
+- Reminders.
+- Sticky notes.
+- Quick tasks.
+- Completed and archive.
+
+STAGE 4 — CLOUD AND OFFLINE
+- Firestore integration.
+- User-specific records.
+- Real-time synchronization.
+- Offline caching.
+- Conflict handling.
+- Backup and restore.
+
+STAGE 5 — INSTALLATION
+- PWA manifest.
+- Service worker.
+- Installation popup.
+- Installation settings.
+- Windows support.
+- Android support.
+
+STAGE 6 — TESTING AND REFINEMENT
+- Authentication testing.
+- Data privacy testing.
+- Cross-device synchronization.
+- Offline testing.
+- Installation testing.
+- Reminder testing.
+- Responsive testing.
+- Error handling.
+
+Do not skip functionality to make the prototype look finished.
+
+---
+
+# 29. FINAL ACCEPTANCE TESTS
+
+Before considering the application complete, verify these scenarios:
+
+1. A new user opens TemPad and signs in with Google.
+2. TemPad requests their preferred display name.
+3. The personalized workspace opens.
+4. The user creates a new client using only the client name.
+5. The client appears in My Jobs.
+6. The user opens the client and adds project information.
+7. The user creates checklist items.
+8. The progress percentage updates correctly.
+9. The user creates a deadline and reminder.
+10. The user creates a sticky note.
+11. The user closes and reopens TemPad.
+12. The records remain available.
+13. The user opens TemPad on another device.
+14. The user signs in using the same Google account.
+15. The same client records and workspace information appear.
+16. The user edits a job on the phone.
+17. The changes synchronize with the PC.
+18. The user disconnects from the internet and tests offline functionality.
+19. The user reconnects and verifies synchronization.
+20. The user dismisses the installation popup.
+21. The user opens Settings and installs TemPad later.
+22. The user switches between dark and light mode.
+23. The selected theme remains saved.
+24. Another Google account cannot access the first user's records.
+
+Fix errors discovered during testing.
+
+---
+
+# FINAL PRODUCT EXPECTATION
+
+The finished product must look and feel like a polished personal productivity application, not a generic admin dashboard.
+
+Use the uploaded screenshot as the interface design reference and the uploaded logo as the official TemPad branding.
+
+Prioritize:
+1. Excellent visual design.
+2. Easy client and job management.
+3. Reliable Google sign-in.
+4. Accurate cross-device synchronization.
+5. Offline usability.
+6. Reliable data persistence.
+7. Installability on supported devices.
+8. Security and privacy.
+
+Build the actual working application, not just a visual demonstration.
+
+The final application should be accessible through one shareable web address, with users able to sign in, access their personal workspace, edit their information across devices and install TemPad as an application shortcut.

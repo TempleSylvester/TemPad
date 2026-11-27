@@ -1,0 +1,222 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private profile for an authenticated TemPad user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "photoURL": { "type": "string", "maxLength": 1000 },
+        "onboardingComplete": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "onboardingComplete", "createdAt", "updatedAt"]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Synchronized workspace, theme, and reminder preferences for the user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "theme": { "type": "string", "enum": ["dark", "light", "system"] },
+        "currency": { "type": "string", "enum": ["NGN", "USD", "GBP", "EUR", "CAD", "AUD", "GHS", "KES", "ZAR"] },
+        "dateFormat": { "type": "string", "enum": ["DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD"] },
+        "timeFormat": { "type": "string", "enum": ["12h", "24h"] },
+        "defaultJobView": { "type": "string", "enum": ["list", "grid"] },
+        "defaultSort": { "type": "string", "enum": ["recent", "deadline", "priority", "client", "updated"] },
+        "navOrder": { "type": "array" },
+        "hiddenNavItems": { "type": "array" },
+        "installPromptDismissed": { "type": "boolean" },
+        "installPromptDisabled": { "type": "boolean" },
+        "defaultSnoozeMinutes": { "type": "number" },
+        "quietHoursEnabled": { "type": "boolean" },
+        "quietHoursStart": { "type": "string", "maxLength": 10 },
+        "quietHoursEnd": { "type": "string", "maxLength": 10 },
+        "backupReminderDays": { "type": "number" },
+        "lastBackupAt": { "type": "string", "maxLength": 50 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid", "theme", "currency", "dateFormat", "timeFormat",
+        "defaultJobView", "defaultSort", "navOrder", "hiddenNavItems",
+        "installPromptDismissed", "installPromptDisabled",
+        "defaultSnoozeMinutes", "quietHoursEnabled", "quietHoursStart",
+        "quietHoursEnd", "backupReminderDays", "createdAt", "updatedAt"
+      ]
+    },
+    "Job": {
+      "title": "Job",
+      "description": "A client or creative project workspace record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "jobTitle": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 4000 },
+        "category": { "type": "string", "maxLength": 60 },
+        "priority": { "type": "string", "enum": ["Low", "Normal", "High", "Urgent"] },
+        "status": { "type": "string", "enum": ["Not Started", "In Progress", "Awaiting Client", "Completed"] },
+        "startDate": { "type": "string", "maxLength": 40 },
+        "deadline": { "type": "string", "maxLength": 40 },
+        "reminderAt": { "type": "string", "maxLength": 40 },
+        "clientPhone": { "type": "string", "maxLength": 40 },
+        "clientEmail": { "type": "string", "maxLength": 160 },
+        "whatsapp": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 10000 },
+        "pinned": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "checklist": { "type": "array" },
+        "referenceLinks": { "type": "array" },
+        "attachments": { "type": "array" },
+        "payment": { "type": "object" },
+        "completedAt": { "type": "string", "maxLength": 50 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "uid", "clientName", "jobTitle", "description", "category",
+        "priority", "status", "startDate", "deadline", "reminderAt",
+        "clientPhone", "clientEmail", "whatsapp", "notes", "pinned",
+        "archived", "checklist", "referenceLinks", "attachments", "payment",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "QuickTask": {
+      "title": "QuickTask",
+      "description": "A personal task not necessarily linked to a client job.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "category": { "type": "string", "maxLength": 60 },
+        "priority": { "type": "string", "enum": ["Low", "Normal", "High", "Urgent"] },
+        "completed": { "type": "boolean" },
+        "deadline": { "type": "string", "maxLength": 40 },
+        "reminderAt": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "title", "category", "priority", "completed", "deadline", "reminderAt", "notes", "createdAt", "updatedAt"]
+    },
+    "StickyNote": {
+      "title": "StickyNote",
+      "description": "Freeform sticky note for quick ideas and reminders.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 160 },
+        "content": { "type": "string", "maxLength": 5000 },
+        "color": { "type": "string", "enum": ["yellow", "blue", "green", "pink", "lavender", "cream"] },
+        "pinned": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "completed": { "type": "boolean" },
+        "reminderAt": { "type": "string", "maxLength": 40 },
+        "order": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "title", "content", "color", "pinned", "archived", "completed", "reminderAt", "order", "createdAt", "updatedAt"]
+    },
+    "Reminder": {
+      "title": "Reminder",
+      "description": "Scheduled reminder with optional repeat interval and snooze state.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "type": { "type": "string", "maxLength": 60 },
+        "jobId": { "type": "string", "maxLength": 128 },
+        "jobName": { "type": "string", "maxLength": 160 },
+        "triggerAt": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "repeatIntervalMinutes": { "type": "number" },
+        "repeatEnabled": { "type": "boolean" },
+        "snoozedUntil": { "type": "string", "maxLength": 50 },
+        "completed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "uid", "title", "description", "type", "jobId", "jobName",
+        "triggerAt", "repeatIntervalMinutes", "repeatEnabled", "snoozedUntil",
+        "completed", "createdAt", "updatedAt"
+      ]
+    },
+    "ActivityEntry": {
+      "title": "ActivityEntry",
+      "description": "Chronological activity log entry for user workspace actions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jobId": { "type": "string", "maxLength": 128 },
+        "jobName": { "type": "string", "maxLength": 160 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "detail": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "jobId", "jobName", "action", "detail", "createdAt"]
+    },
+    "ConnectedDevice": {
+      "title": "ConnectedDevice",
+      "description": "Device session metadata synced for the user's connected devices view.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "deviceType": { "type": "string", "maxLength": 60 },
+        "browser": { "type": "string", "maxLength": 80 },
+        "os": { "type": "string", "maxLength": 80 },
+        "revoked": { "type": "boolean" },
+        "lastSyncAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "deviceName", "deviceType", "browser", "os", "revoked", "lastSyncAt", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile isolated by authenticated Firebase UID."
+    },
+    "/users/{userId}/preferences/{prefId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "User workspace preferences synchronized across devices."
+    },
+    "/users/{userId}/jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/Job" },
+      "description": "Client and project jobs owned by the user."
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/QuickTask" },
+      "description": "Personal quick tasks owned by the user."
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/StickyNote" },
+      "description": "Sticky notes owned by the user."
+    },
+    "/users/{userId}/reminders/{reminderId}": {
+      "schema": { "$ref": "#/entities/Reminder" },
+      "description": "Scheduled reminders and repeating alert configs owned by the user."
+    },
+    "/users/{userId}/activity/{activityId}": {
+      "schema": { "$ref": "#/entities/ActivityEntry" },
+      "description": "Chronological activity timeline entries owned by the user."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/ConnectedDevice" },
+      "description": "Signed-in device session records owned by the user."
+    }
+  }
+}

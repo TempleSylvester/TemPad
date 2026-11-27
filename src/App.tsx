@@ -1,0 +1,395 @@
+import React, { useState } from 'react';
+import {
+  CloudOff,
+  Menu,
+  Monitor,
+  Moon,
+  PanelRightClose,
+  PanelRightOpen,
+  Sun,
+} from 'lucide-react';
+import { TemPadProvider, useTemPad } from './context/TemPadContext';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { AuthScreen } from './components/AuthScreen';
+import { OnboardingScreen } from './components/OnboardingScreen';
+import { Sidebar } from './components/Sidebar';
+import { MobileBottomNav } from './components/MobileBottomNav';
+import { ContextPanel } from './components/ContextPanel';
+import { JobsView } from './components/JobsView';
+import { JobModal } from './components/JobModal';
+import { JobWorkspace } from './components/JobWorkspace';
+import { OverviewView } from './components/OverviewView';
+import { PriorityView } from './components/PriorityView';
+import { UpcomingView } from './components/UpcomingView';
+import { RemindersView, ReminderModal } from './components/RemindersView';
+import { ActiveReminderBanner } from './components/ActiveReminderBanner';
+import { StickyNotesView, StickyNoteModal } from './components/StickyNotesView';
+import { QuickTasksView } from './components/QuickTasksView';
+import { CompletedArchiveView } from './components/CompletedArchiveView';
+import { SettingsView } from './components/SettingsView';
+import { ConnectedDevicesView } from './components/ConnectedDevicesView';
+import { HelpAboutView } from './components/HelpAboutView';
+import { QuickCaptureButton } from './components/QuickCaptureButton';
+import { InstallPromptModal } from './components/InstallPromptModal';
+import { ToastContainer } from './components/ToastContainer';
+import type { Job, Reminder, StickyNote } from './types/tempad';
+
+const LOGO_URL = '/assets/aistudio/TemPad_Neon_Checkmark_Icon_af183147.png';
+
+const WorkspaceShell: React.FC = () => {
+  const {
+    user,
+    authLoading,
+    needsOnboarding,
+    preferences,
+    updatePreferences,
+    isOnline,
+    activeView,
+    setActiveView,
+    selectedJobId,
+    setSelectedJobId,
+    jobs,
+    exportBackupJSON,
+  } = useTemPad();
+
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [contextPanelOpen, setContextPanelOpen] = useState(true);
+
+  const [jobModalOpen, setJobModalOpen] = useState(false);
+  const [editingJob, setEditingJob] = useState<Job | null>(null);
+
+  const [noteModalOpen, setNoteModalOpen] = useState(false);
+  const [editingNote, setEditingNote] = useState<StickyNote | null>(null);
+
+  const [reminderModalOpen, setReminderModalOpen] = useState(false);
+  const [editingReminder, setEditingReminder] = useState<Reminder | null>(null);
+  const [reminderPrefill, setReminderPrefill] = useState<{
+    jobId?: string;
+    jobName?: string;
+    title?: string;
+    type?: string;
+  } | null>(null);
+
+  const [installSessionDismissed, setInstallSessionDismissed] = useState(false);
+  const [backupBannerDismissed, setBackupBannerDismissed] = useState(false);
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-[#F1F5F2] dark:bg-[#080B09] text-[#18211B] dark:text-[#F2F5F2] gap-4">
+        <img src={LOGO_URL} alt="TemPad" className="h-14 w-14 rounded-2xl object-contain" />
+        <p className="text-xs text-[#65716A] dark:text-[#A5ADA7]">Loading TemPad workspace...</p>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <AuthScreen />;
+  }
+
+  if (needsOnboarding) {
+    return <OnboardingScreen />;
+  }
+
+  const selectedJob = selectedJobId ? jobs.find((j) => j.id === selectedJobId) || null : null;
+
+  // Check optional backup reminder
+  const showBackupReminder = (() => {
+    if (backupBannerDismissed || !preferences.backupReminderDays || jobs.length === 0) return false;
+    if (!preferences.lastBackupAt) return jobs.length >= 3;
+    const daysSince = (Date.now() - Date.parse(preferences.lastBackupAt)) / (1000 * 60 * 60 * 24);
+    return daysSince >= preferences.backupReminderDays;
+  })();
+
+  const openNewJob = () => {
+    setEditingJob(null);
+    setJobModalOpen(true);
+  };
+
+  const openEditJob = (job: Job) => {
+    setEditingJob(job);
+    setJobModalOpen(true);
+  };
+
+  const openNewNote = () => {
+    setEditingNote(null);
+    setNoteModalOpen(true);
+  };
+
+  const openNewReminder = (prefill?: {
+    jobId?: string;
+    jobName?: string;
+    title?: string;
+    type?: string;
+  }) => {
+    setEditingReminder(null);
+    setReminderPrefill(prefill || null);
+    setReminderModalOpen(true);
+  };
+
+  const handleQuickContextAction = (
+    action: 'job' | 'task' | 'note' | 'reminder',
+    prefillJobId?: string
+  ) => {
+    if (action === 'job') openNewJob();
+    else if (action === 'note') openNewNote();
+    else if (action === 'task') {
+      setSelectedJobId(null);
+      setActiveView('tasks');
+    } else if (action === 'reminder') {
+      const targetJob = prefillJobId ? jobs.find((j) => j.id === prefillJobId) : null;
+      openNewReminder(
+        targetJob
+          ? {
+              jobId: targetJob.id,
+              jobName: targetJob.clientName,
+              title: `Reminder: ${targetJob.clientName}`,
+              type: 'Following up with a client',
+            }
+          : undefined
+      );
+    }
+  };
+
+  const cycleTheme = () => {
+    const order: ('dark' | 'light' | 'system')[] = ['dark', 'light', 'system'];
+    const next = order[(order.indexOf(preferences.theme) + 1) % order.length];
+    updatePreferences({ theme: next });
+  };
+
+  const renderMainContent = () => {
+    if (selectedJob) {
+      return (
+        <JobWorkspace
+          job={selectedJob}
+          onBack={() => setSelectedJobId(null)}
+          onEdit={openEditJob}
+          onScheduleReminder={(prefill) => openNewReminder(prefill)}
+        />
+      );
+    }
+
+    switch (activeView) {
+      case 'overview':
+        return <OverviewView />;
+      case 'jobs':
+        return <JobsView onAddJob={openNewJob} onEditJob={openEditJob} />;
+      case 'priority':
+        return <PriorityView />;
+      case 'upcoming':
+        return <UpcomingView />;
+      case 'reminders':
+        return (
+          <RemindersView
+            onNewReminder={() => openNewReminder()}
+            onEditReminder={(rem) => {
+              setEditingReminder(rem);
+              setReminderPrefill(null);
+              setReminderModalOpen(true);
+            }}
+          />
+        );
+      case 'notes':
+        return (
+          <StickyNotesView
+            onNewNote={openNewNote}
+            onEditNote={(note) => {
+              setEditingNote(note);
+              setNoteModalOpen(true);
+            }}
+          />
+        );
+      case 'tasks':
+        return <QuickTasksView />;
+      case 'completed':
+        return <CompletedArchiveView mode="completed" />;
+      case 'archive':
+        return <CompletedArchiveView mode="archive" />;
+      case 'settings':
+        return <SettingsView onResetInstallDismissal={() => setInstallSessionDismissed(false)} />;
+      case 'devices':
+        return <ConnectedDevicesView />;
+      case 'help':
+        return <HelpAboutView />;
+      default:
+        return <JobsView onAddJob={openNewJob} onEditJob={openEditJob} />;
+    }
+  };
+
+  return (
+    <div className="h-screen flex overflow-hidden bg-[#F1F5F2] dark:bg-[#080B09] text-[#18211B] dark:text-[#F2F5F2]">
+      {/* Left Sidebar */}
+      <Sidebar
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+      />
+
+      {/* Central Column */}
+      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+        {/* Compact Top Bar */}
+        <header className="h-15 shrink-0 px-4 sm:px-6 flex items-center justify-between gap-3 bg-white/80 dark:bg-[#141715]/80 backdrop-blur-md border-b border-[#DCE3DE] dark:border-[#343B36]">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="md:hidden rounded-lg p-2 -ml-1 text-[#65716A] dark:text-[#A5ADA7] hover:bg-[#F6F8F6] dark:hover:bg-[#1B201D]"
+              aria-label="Open menu"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <img
+              src={LOGO_URL}
+              alt="TemPad"
+              className="h-7 w-7 rounded-lg object-contain md:hidden"
+            />
+            <span className="text-xs font-medium text-[#65716A] dark:text-[#A5ADA7] truncate">
+              {selectedJob ? `My Jobs / ${selectedJob.clientName}` : 'Personal Workspace'}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {!isOnline && (
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-500 mr-1">
+                <CloudOff className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Offline Mode</span>
+              </span>
+            )}
+
+            <button
+              type="button"
+              onClick={cycleTheme}
+              title={`Theme: ${preferences.theme} (click to switch)`}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#DCE3DE] dark:border-[#343B36] bg-[#F6F8F6] dark:bg-[#1B201D] px-2.5 py-1.5 text-xs font-medium text-[#18211B] dark:text-[#F2F5F2] hover:border-[#299E49] dark:hover:border-[#62E66B] transition cursor-pointer"
+            >
+              {preferences.theme === 'dark' ? (
+                <Moon className="h-3.5 w-3.5" />
+              ) : preferences.theme === 'light' ? (
+                <Sun className="h-3.5 w-3.5" />
+              ) : (
+                <Monitor className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden sm:inline capitalize">{preferences.theme}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setContextPanelOpen((o) => !o)}
+              title={contextPanelOpen ? 'Hide context panel' : 'Show context panel'}
+              aria-label="Toggle context panel"
+              className="rounded-xl border border-[#DCE3DE] dark:border-[#343B36] bg-[#F6F8F6] dark:bg-[#1B201D] p-1.5 text-[#65716A] dark:text-[#A5ADA7] hover:text-[#18211B] dark:hover:text-[#F2F5F2] transition cursor-pointer"
+            >
+              {contextPanelOpen ? (
+                <PanelRightClose className="h-4 w-4" />
+              ) : (
+                <PanelRightOpen className="h-4 w-4" />
+              )}
+            </button>
+          </div>
+        </header>
+
+        {/* Scrollable Workspace Content */}
+        <main className="flex-1 overflow-y-auto px-4 py-5 sm:px-7 sm:py-6 pb-24 md:pb-10">
+          <div className="max-w-5xl mx-auto">
+            <ActiveReminderBanner />
+
+            {showBackupReminder && (
+              <div className="mb-4 rounded-2xl bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                <p className="text-[#65716A] dark:text-[#A5ADA7]">
+                  Friendly backup reminder: export a JSON snapshot of your TemPad workspace to keep an offline copy.
+                </p>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={exportBackupJSON}
+                    className="rounded-lg bg-[#299E49] dark:bg-[#62E66B] px-3 py-1.5 font-semibold text-white dark:text-[#080B09] cursor-pointer"
+                  >
+                    Export Backup
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBackupBannerDismissed(true)}
+                    className="text-[#929D95] hover:text-[#18211B] dark:hover:text-[#F2F5F2] px-2 py-1"
+                  >
+                    Later
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {renderMainContent()}
+          </div>
+        </main>
+      </div>
+
+      {/* Right Contextual Panel */}
+      <ContextPanel
+        open={contextPanelOpen}
+        onClose={() => setContextPanelOpen(false)}
+        onQuickAction={handleQuickContextAction}
+      />
+
+      {/* Mobile Bottom Navigation */}
+      <MobileBottomNav onOpenMenu={() => setMobileMenuOpen(true)} />
+
+      {/* Quick Capture Button */}
+      <QuickCaptureButton
+        onCaptureJob={openNewJob}
+        onCaptureNote={openNewNote}
+        onCaptureReminder={() => openNewReminder()}
+      />
+
+      {/* Modals */}
+      <JobModal
+        key={editingJob?.id || 'new-job'}
+        open={jobModalOpen}
+        editingJob={editingJob}
+        onClose={() => {
+          setJobModalOpen(false);
+          setEditingJob(null);
+        }}
+      />
+
+      <StickyNoteModal
+        key={editingNote?.id || 'new-note'}
+        open={noteModalOpen}
+        editingNote={editingNote}
+        onClose={() => {
+          setNoteModalOpen(false);
+          setEditingNote(null);
+        }}
+      />
+
+      <ReminderModal
+        key={editingReminder?.id || reminderPrefill?.jobId || 'new-reminder'}
+        open={reminderModalOpen}
+        editingReminder={editingReminder}
+        prefill={reminderPrefill}
+        onClose={() => {
+          setReminderModalOpen(false);
+          setEditingReminder(null);
+          setReminderPrefill(null);
+        }}
+      />
+
+      {/* First-Time PWA Install Prompt */}
+      <InstallPromptModal
+        sessionDismissed={installSessionDismissed}
+        onSessionDismiss={() => setInstallSessionDismissed(true)}
+      />
+
+      <ToastContainer />
+    </div>
+  );
+};
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <TemPadProvider>
+        <WorkspaceShell />
+      </TemPadProvider>
+    </ErrorBoundary>
+  );
+}

@@ -1,0 +1,428 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all reads and writes by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ── Global Hardened Helpers ────────────────────────────────────────────────
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidStringList(listVal, maxLen) {
+      return listVal is list
+        && listVal.size() <= maxLen
+        && (listVal.size() == 0 || listVal[0] is string);
+    }
+
+    function isValidMapList(listVal, maxLen) {
+      return listVal is list
+        && listVal.size() <= maxLen
+        && (listVal.size() == 0 || listVal[0] is map);
+    }
+
+    // ── Entity Validation Blueprints ───────────────────────────────────────────
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'onboardingComplete', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'onboardingComplete', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && isOptionalString(data, 'email', 200)
+        && isOptionalString(data, 'photoURL', 1000)
+        && data.onboardingComplete is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPreferences(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'theme', 'currency', 'dateFormat', 'timeFormat',
+          'defaultJobView', 'defaultSort', 'navOrder', 'hiddenNavItems',
+          'installPromptDismissed', 'installPromptDisabled',
+          'defaultSnoozeMinutes', 'quietHoursEnabled', 'quietHoursStart',
+          'quietHoursEnd', 'backupReminderDays', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'theme', 'currency', 'dateFormat', 'timeFormat',
+          'defaultJobView', 'defaultSort', 'navOrder', 'hiddenNavItems',
+          'installPromptDismissed', 'installPromptDisabled',
+          'defaultSnoozeMinutes', 'quietHoursEnabled', 'quietHoursStart',
+          'quietHoursEnd', 'backupReminderDays', 'lastBackupAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.uid == userId
+        && data.theme in ['dark', 'light', 'system']
+        && data.currency in ['NGN', 'USD', 'GBP', 'EUR', 'CAD', 'AUD', 'GHS', 'KES', 'ZAR']
+        && data.dateFormat in ['DD/MM/YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD']
+        && data.timeFormat in ['12h', '24h']
+        && data.defaultJobView in ['list', 'grid']
+        && data.defaultSort in ['recent', 'deadline', 'priority', 'client', 'updated']
+        && isValidStringList(data.navOrder, 15)
+        && isValidStringList(data.hiddenNavItems, 15)
+        && data.installPromptDismissed is bool
+        && data.installPromptDisabled is bool
+        && data.defaultSnoozeMinutes is number && data.defaultSnoozeMinutes >= 1 && data.defaultSnoozeMinutes <= 10080
+        && data.quietHoursEnabled is bool
+        && data.quietHoursStart is string && data.quietHoursStart.size() <= 10
+        && data.quietHoursEnd is string && data.quietHoursEnd.size() <= 10
+        && data.backupReminderDays is number && data.backupReminderDays >= 0 && data.backupReminderDays <= 365
+        && (!('lastBackupAt' in data) || data.lastBackupAt == null || (data.lastBackupAt is string && data.lastBackupAt.size() <= 50))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(payment) {
+      return payment is map
+        && payment.keys().hasAll(['quotedAmount', 'agreedAmount', 'amountPaid', 'status', 'notes'])
+        && payment.keys().hasOnly(['quotedAmount', 'agreedAmount', 'amountPaid', 'status', 'notes'])
+        && payment.quotedAmount is number && payment.quotedAmount >= 0
+        && payment.agreedAmount is number && payment.agreedAmount >= 0
+        && payment.amountPaid is number && payment.amountPaid >= 0
+        && payment.status in ['Not Paid', 'Deposit Paid', 'Partially Paid', 'Fully Paid']
+        && payment.notes is string && payment.notes.size() <= 500;
+    }
+
+    function isValidJob(data, userId, jobId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'clientName', 'jobTitle', 'description', 'category',
+          'priority', 'status', 'startDate', 'deadline', 'reminderAt',
+          'clientPhone', 'clientEmail', 'whatsapp', 'notes', 'pinned',
+          'archived', 'checklist', 'referenceLinks', 'attachments', 'payment',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'clientName', 'jobTitle', 'description', 'category',
+          'priority', 'status', 'startDate', 'deadline', 'reminderAt',
+          'clientPhone', 'clientEmail', 'whatsapp', 'notes', 'pinned',
+          'archived', 'checklist', 'referenceLinks', 'attachments', 'payment',
+          'completedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.id == jobId
+        && data.uid == userId
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 160
+        && data.jobTitle is string && data.jobTitle.size() <= 200
+        && data.description is string && data.description.size() <= 4000
+        && data.category is string && data.category.size() <= 60
+        && data.priority in ['Low', 'Normal', 'High', 'Urgent']
+        && data.status in ['Not Started', 'In Progress', 'Awaiting Client', 'Completed']
+        && data.startDate is string && data.startDate.size() <= 40
+        && data.deadline is string && data.deadline.size() <= 40
+        && data.reminderAt is string && data.reminderAt.size() <= 40
+        && data.clientPhone is string && data.clientPhone.size() <= 40
+        && data.clientEmail is string && data.clientEmail.size() <= 160
+        && data.whatsapp is string && data.whatsapp.size() <= 40
+        && data.notes is string && data.notes.size() <= 10000
+        && data.pinned is bool
+        && data.archived is bool
+        && isValidMapList(data.checklist, 100)
+        && isValidMapList(data.referenceLinks, 50)
+        && isValidMapList(data.attachments, 30)
+        && isValidPayment(data.payment)
+        && (!('completedAt' in data) || data.completedAt == null || (data.completedAt is string && data.completedAt.size() <= 50))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQuickTask(data, userId, taskId) {
+      return data.keys().hasAll(['id', 'uid', 'title', 'category', 'priority', 'completed', 'deadline', 'reminderAt', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'uid', 'title', 'category', 'priority', 'completed', 'deadline', 'reminderAt', 'notes', 'createdAt', 'updatedAt'])
+        && data.id == taskId
+        && data.uid == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.category is string && data.category.size() <= 60
+        && data.priority in ['Low', 'Normal', 'High', 'Urgent']
+        && data.completed is bool
+        && data.deadline is string && data.deadline.size() <= 40
+        && data.reminderAt is string && data.reminderAt.size() <= 40
+        && data.notes is string && data.notes.size() <= 2000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStickyNote(data, userId, noteId) {
+      return data.keys().hasAll(['id', 'uid', 'title', 'content', 'color', 'pinned', 'archived', 'completed', 'reminderAt', 'order', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'uid', 'title', 'content', 'color', 'pinned', 'archived', 'completed', 'reminderAt', 'order', 'createdAt', 'updatedAt'])
+        && data.id == noteId
+        && data.uid == userId
+        && data.title is string && data.title.size() <= 160
+        && data.content is string && data.content.size() <= 5000
+        && data.color in ['yellow', 'blue', 'green', 'pink', 'lavender', 'cream']
+        && data.pinned is bool
+        && data.archived is bool
+        && data.completed is bool
+        && data.reminderAt is string && data.reminderAt.size() <= 40
+        && data.order is number
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReminder(data, userId, reminderId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'title', 'description', 'type', 'jobId', 'jobName',
+          'triggerAt', 'repeatIntervalMinutes', 'repeatEnabled', 'snoozedUntil',
+          'completed', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'title', 'description', 'type', 'jobId', 'jobName',
+          'triggerAt', 'repeatIntervalMinutes', 'repeatEnabled', 'snoozedUntil',
+          'completed', 'createdAt', 'updatedAt'
+        ])
+        && data.id == reminderId
+        && data.uid == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.description is string && data.description.size() <= 1000
+        && data.type is string && data.type.size() <= 60
+        && data.jobId is string && data.jobId.size() <= 128
+        && data.jobName is string && data.jobName.size() <= 160
+        && data.triggerAt is string && data.triggerAt.size() >= 1 && data.triggerAt.size() <= 50
+        && data.repeatIntervalMinutes is number && data.repeatIntervalMinutes >= 0 && data.repeatIntervalMinutes <= 43200
+        && data.repeatEnabled is bool
+        && data.snoozedUntil is string && data.snoozedUntil.size() <= 50
+        && data.completed is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidActivity(data, userId, activityId) {
+      return data.keys().hasAll(['id', 'uid', 'jobId', 'jobName', 'action', 'detail', 'createdAt'])
+        && data.keys().hasOnly(['id', 'uid', 'jobId', 'jobName', 'action', 'detail', 'createdAt'])
+        && data.id == activityId
+        && data.uid == userId
+        && data.jobId is string && data.jobId.size() <= 128
+        && data.jobName is string && data.jobName.size() <= 160
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 80
+        && data.detail is string && data.detail.size() <= 300
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDevice(data, userId, deviceId) {
+      return data.keys().hasAll(['id', 'uid', 'deviceName', 'deviceType', 'browser', 'os', 'revoked', 'lastSyncAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'uid', 'deviceName', 'deviceType', 'browser', 'os', 'revoked', 'lastSyncAt', 'createdAt', 'updatedAt'])
+        && data.id == deviceId
+        && data.uid == userId
+        && data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 120
+        && data.deviceType is string && data.deviceType.size() <= 60
+        && data.browser is string && data.browser.size() <= 80
+        && data.os is string && data.os.size() <= 80
+        && data.revoked is bool
+        && data.lastSyncAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ── User Root Profile ──────────────────────────────────────────────────────
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'email', 'onboardingComplete', 'updatedAt']);
+      allow delete: if isOwner(userId);
+
+      // ── Preferences ────────────────────────────────────────────────────────
+      match /preferences/{prefId} {
+        allow get: if isOwner(userId) && isValidId(prefId);
+        allow list: if isVerifiedUser() && request.auth.uid == userId && existing().uid == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(prefId)
+          && isValidPreferences(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(prefId)
+          && isValidPreferences(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'theme', 'currency', 'dateFormat', 'timeFormat',
+            'defaultJobView', 'defaultSort', 'navOrder', 'hiddenNavItems',
+            'installPromptDismissed', 'installPromptDisabled',
+            'defaultSnoozeMinutes', 'quietHoursEnabled', 'quietHoursStart',
+            'quietHoursEnd', 'backupReminderDays', 'lastBackupAt', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(prefId);
+      }
+
+      // ── Jobs ───────────────────────────────────────────────────────────────
+      match /jobs/{jobId} {
+        allow get: if isOwner(userId) && isValidId(jobId);
+        allow list: if isVerifiedUser() && request.auth.uid == userId && existing().uid == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(jobId)
+          && isValidJob(incoming(), userId, jobId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(jobId)
+          && isValidJob(incoming(), userId, jobId)
+          && incoming().id == existing().id
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'clientName', 'jobTitle', 'description', 'category',
+              'priority', 'status', 'startDate', 'deadline', 'reminderAt',
+              'clientPhone', 'clientEmail', 'whatsapp', 'notes', 'pinned',
+              'archived', 'checklist', 'referenceLinks', 'attachments',
+              'payment', 'completedAt', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'priority', 'pinned', 'archived', 'completedAt', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'checklist', 'notes', 'referenceLinks', 'attachments', 'payment', 'updatedAt'
+            ])
+          );
+        allow delete: if isOwner(userId) && isValidId(jobId);
+      }
+
+      // ── Quick Tasks ────────────────────────────────────────────────────────
+      match /tasks/{taskId} {
+        allow get: if isOwner(userId) && isValidId(taskId);
+        allow list: if isVerifiedUser() && request.auth.uid == userId && existing().uid == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(taskId)
+          && isValidQuickTask(incoming(), userId, taskId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(taskId)
+          && isValidQuickTask(incoming(), userId, taskId)
+          && incoming().id == existing().id
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'category', 'priority', 'completed', 'deadline', 'reminderAt', 'notes', 'updatedAt'
+            ])
+          );
+        allow delete: if isOwner(userId) && isValidId(taskId);
+      }
+
+      // ── Sticky Notes ───────────────────────────────────────────────────────
+      match /notes/{noteId} {
+        allow get: if isOwner(userId) && isValidId(noteId);
+        allow list: if isVerifiedUser() && request.auth.uid == userId && existing().uid == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(noteId)
+          && isValidStickyNote(incoming(), userId, noteId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(noteId)
+          && isValidStickyNote(incoming(), userId, noteId)
+          && incoming().id == existing().id
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['pinned', 'archived', 'completed', 'color', 'order', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'content', 'color', 'pinned', 'archived', 'completed', 'reminderAt', 'order', 'updatedAt'
+            ])
+          );
+        allow delete: if isOwner(userId) && isValidId(noteId);
+      }
+
+      // ── Reminders ──────────────────────────────────────────────────────────
+      match /reminders/{reminderId} {
+        allow get: if isOwner(userId) && isValidId(reminderId);
+        allow list: if isVerifiedUser() && request.auth.uid == userId && existing().uid == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(reminderId)
+          && isValidReminder(incoming(), userId, reminderId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(reminderId)
+          && isValidReminder(incoming(), userId, reminderId)
+          && incoming().id == existing().id
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['snoozedUntil', 'completed', 'repeatEnabled', 'triggerAt', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'description', 'type', 'jobId', 'jobName',
+              'triggerAt', 'repeatIntervalMinutes', 'repeatEnabled',
+              'snoozedUntil', 'completed', 'updatedAt'
+            ])
+          );
+        allow delete: if isOwner(userId) && isValidId(reminderId);
+      }
+
+      // ── Activity Log ───────────────────────────────────────────────────────
+      match /activity/{activityId} {
+        allow get: if isOwner(userId) && isValidId(activityId);
+        allow list: if isVerifiedUser() && request.auth.uid == userId && existing().uid == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(activityId)
+          && isValidActivity(incoming(), userId, activityId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(activityId);
+      }
+
+      // ── Connected Devices ──────────────────────────────────────────────────
+      match /devices/{deviceId} {
+        allow get: if isOwner(userId) && isValidId(deviceId);
+        allow list: if isVerifiedUser() && request.auth.uid == userId && existing().uid == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(deviceId)
+          && isValidDevice(incoming(), userId, deviceId)
+          && incoming().lastSyncAt == request.time
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(deviceId)
+          && isValidDevice(incoming(), userId, deviceId)
+          && incoming().id == existing().id
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'deviceName', 'deviceType', 'browser', 'os', 'revoked', 'lastSyncAt', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(deviceId);
+      }
+    }
+  }
+}

@@ -6,15 +6,20 @@ export function useOnlineStatus() {
   );
 
   useEffect(() => {
+    const syncStatus = () => setIsOnline(navigator.onLine);
     const handleOnline = () => setIsOnline(true);
     const handleOffline = () => setIsOnline(false);
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    window.addEventListener('focus', syncStatus);
+    document.addEventListener('visibilitychange', syncStatus);
 
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('focus', syncStatus);
+      document.removeEventListener('visibilitychange', syncStatus);
     };
   }, []);
 

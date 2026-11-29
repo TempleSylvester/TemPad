@@ -85,6 +85,7 @@ export const JobWorkspace: React.FC<JobWorkspaceProps> = ({
   const [paid, setPaid] = useState(String(job.payment?.amountPaid ?? 0));
   const [payStatus, setPayStatus] = useState<PaymentStatus>(job.payment?.status || 'Not Paid');
   const [payNotes, setPayNotes] = useState(job.payment?.notes || '');
+  const [paymentDirty, setPaymentDirty] = useState(false);
 
   const [linkLabel, setLinkLabel] = useState('');
   const [linkUrl, setLinkUrl] = useState('');
@@ -99,7 +100,24 @@ export const JobWorkspace: React.FC<JobWorkspaceProps> = ({
     setPaid(String(job.payment?.amountPaid ?? 0));
     setPayStatus(job.payment?.status || 'Not Paid');
     setPayNotes(job.payment?.notes || '');
-  }, [job.id, job.notes, job.payment]);
+    setPaymentDirty(false);
+  }, [job.id]);
+
+  useEffect(() => {
+    if (!notesDirty) {
+      setNotesDraft(job.notes || '');
+    }
+  }, [job.notes, notesDirty]);
+
+  useEffect(() => {
+    if (!paymentDirty) {
+      setQuoted(String(job.payment?.quotedAmount ?? 0));
+      setAgreed(String(job.payment?.agreedAmount ?? 0));
+      setPaid(String(job.payment?.amountPaid ?? 0));
+      setPayStatus(job.payment?.status || 'Not Paid');
+      setPayNotes(job.payment?.notes || '');
+    }
+  }, [job.payment, paymentDirty]);
 
   const checklist = job.checklist || [];
   const totalTasks = checklist.length;
@@ -252,6 +270,7 @@ export const JobWorkspace: React.FC<JobWorkspaceProps> = ({
       },
       { action: 'Payment updated', detail: `Updated payment status (${payStatus})` }
     );
+    setPaymentDirty(false);
     showToast({ type: 'success', title: 'Payment details saved' });
   };
 
@@ -797,7 +816,10 @@ export const JobWorkspace: React.FC<JobWorkspaceProps> = ({
                 min={0}
                 step="any"
                 value={quoted}
-                onChange={(e) => setQuoted(e.target.value)}
+                onChange={(e) => {
+                  setQuoted(e.target.value);
+                  setPaymentDirty(true);
+                }}
                 className="w-full rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-2.5 py-2 text-xs font-mono-num text-[#18211B] dark:text-[#F2F5F2]"
               />
             </div>
@@ -810,7 +832,10 @@ export const JobWorkspace: React.FC<JobWorkspaceProps> = ({
                 min={0}
                 step="any"
                 value={agreed}
-                onChange={(e) => setAgreed(e.target.value)}
+                onChange={(e) => {
+                  setAgreed(e.target.value);
+                  setPaymentDirty(true);
+                }}
                 className="w-full rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-2.5 py-2 text-xs font-mono-num text-[#18211B] dark:text-[#F2F5F2]"
               />
             </div>
@@ -823,7 +848,10 @@ export const JobWorkspace: React.FC<JobWorkspaceProps> = ({
                 min={0}
                 step="any"
                 value={paid}
-                onChange={(e) => setPaid(e.target.value)}
+                onChange={(e) => {
+                  setPaid(e.target.value);
+                  setPaymentDirty(true);
+                }}
                 className="w-full rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-2.5 py-2 text-xs font-mono-num text-[#18211B] dark:text-[#F2F5F2]"
               />
             </div>
@@ -843,7 +871,10 @@ export const JobWorkspace: React.FC<JobWorkspaceProps> = ({
               </label>
               <select
                 value={payStatus}
-                onChange={(e) => setPayStatus(e.target.value as PaymentStatus)}
+                onChange={(e) => {
+                  setPayStatus(e.target.value as PaymentStatus);
+                  setPaymentDirty(true);
+                }}
                 className="w-full rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-3 py-2 text-xs text-[#18211B] dark:text-[#F2F5F2]"
               >
                 {PAYMENT_STATUSES.map((ps) => (
@@ -861,7 +892,10 @@ export const JobWorkspace: React.FC<JobWorkspaceProps> = ({
                 type="text"
                 maxLength={500}
                 value={payNotes}
-                onChange={(e) => setPayNotes(e.target.value)}
+                onChange={(e) => {
+                  setPayNotes(e.target.value);
+                  setPaymentDirty(true);
+                }}
                 placeholder="e.g. 50% deposit via transfer"
                 className="w-full rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-3 py-2 text-xs text-[#18211B] dark:text-[#F2F5F2]"
               />

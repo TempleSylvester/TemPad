@@ -1,25 +1,43 @@
 import React, { useState } from 'react';
-import { ShieldCheck, Sun, Moon, Monitor, ArrowRight } from 'lucide-react';
+import { ShieldCheck, Sun, Moon, Monitor, ArrowRight, Copy, Check, ExternalLink } from 'lucide-react';
 import { useTemPad } from '../context/TemPadContext';
+import { firebaseProjectId } from '../firebase/config';
 
 const LOGO_URL = '/assets/aistudio/TemPad_Neon_Checkmark_Icon_af183147.png';
 
 export const AuthScreen: React.FC = () => {
-  const { signInWithGoogle, preferences, updatePreferences } = useTemPad();
+  const { signInWithGoogle, authError, preferences, updatePreferences } = useTemPad();
   const [signingIn, setSigningIn] = useState(false);
-  const [errorMsg, setErrorMsg] = useState('');
+  const [localError, setLocalError] = useState('');
+  const [copiedHost, setCopiedHost] = useState(false);
 
-  const handleSignIn = async () => {
-    setErrorMsg('');
+  const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
+  const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+  const displayError = authError?.message || localError;
+  const firebaseAuthSettingsUrl = `https://console.firebase.google.com/project/${firebaseProjectId}/authentication/settings`;
+
+  const handleSignIn = async (useRedirect = false) => {
+    setLocalError('');
     setSigningIn(true);
     try {
-      await signInWithGoogle();
+      await signInWithGoogle(useRedirect ? { useRedirect: true } : undefined);
     } catch (err) {
-      setErrorMsg(
+      setLocalError(
         err instanceof Error ? err.message : 'Unable to sign in with Google. Please try again.'
       );
     } finally {
       setSigningIn(false);
+    }
+  };
+
+  const handleCopyHost = async () => {
+    if (!currentHost || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(currentHost);
+      setCopiedHost(true);
+      window.setTimeout(() => setCopiedHost(false), 2000);
+    } catch {
+      // Clipboard write unavailable
     }
   };
 
@@ -104,15 +122,63 @@ export const AuthScreen: React.FC = () => {
               </p>
             </div>
 
-            {errorMsg && (
-              <div className="mt-5 rounded-lg bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-red-600 dark:text-red-400">
-                {errorMsg}
+            {displayError && (
+              <div className="mt-5 rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-3 text-xs text-red-700 dark:text-red-300 space-y-2.5">
+                <p className="leading-relaxed">{displayError}</p>
+
+                {authError?.code === 'auth/unauthorized-domain' && currentHost && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={handleCopyHost}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-white/80 dark:bg-[#1C211E] border border-red-500/30 px-2.5 py-1 text-[11px] font-medium text-[#18211B] dark:text-[#F2F5F2] hover:opacity-90 cursor-pointer"
+                    >
+                      {copiedHost ? <Check className="h-3 w-3 text-[#299E49] dark:text-[#62E66B]" /> : <Copy className="h-3 w-3" />}
+                      <span>{copiedHost ? 'Copied domain' : `Copy ${currentHost}`}</span>
+                    </button>
+                    <a
+                      href={firebaseAuthSettingsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#299E49] dark:bg-[#62E66B] px-2.5 py-1 text-[11px] font-semibold text-white dark:text-[#080B09] hover:opacity-95"
+                    >
+                      <span>Authorize in Firebase</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
+                )}
+
+                {authError?.code === 'auth/popup-blocked' && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {isInIframe ? (
+                      <a
+                        href={typeof window !== 'undefined' ? window.location.href : '/'}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#299E49] dark:bg-[#62E66B] px-2.5 py-1.5 text-[11px] font-semibold text-white dark:text-[#080B09] hover:opacity-95"
+                      >
+                        <span>Open in new tab to sign in</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleSignIn(true)}
+                        disabled={signingIn}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#299E49] dark:bg-[#62E66B] px-2.5 py-1.5 text-[11px] font-semibold text-white dark:text-[#080B09] hover:opacity-95 cursor-pointer"
+                      >
+                        <span>Try full-page redirect sign-in</span>
+                        <ArrowRight className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
             <button
               type="button"
-              onClick={handleSignIn}
+              onClick={() => handleSignIn(false)}
               disabled={signingIn}
               className="mt-7 w-full flex items-center justify-center gap-3 rounded-xl bg-[#299E49] dark:bg-[#62E66B] px-5 py-3 text-sm font-semibold text-white dark:text-[#080B09] hover:opacity-95 active:scale-[0.99] transition disabled:opacity-60 cursor-pointer"
             >

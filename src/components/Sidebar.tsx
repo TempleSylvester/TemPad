@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  AlertTriangle,
   Archive,
   Bell,
   CalendarClock,
@@ -66,6 +67,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
     globalSearch,
     setGlobalSearch,
     syncStatus,
+    hasPendingSync,
+    syncErrorMessage,
+    retrySync,
     jobs,
     tasks,
     notes,
@@ -304,44 +308,57 @@ export const Sidebar: React.FC<SidebarProps> = ({
           })}
 
           {/* Real Cloud Sync State */}
-          <div
-            className={`mt-2 flex items-center ${
-              isCompact ? 'justify-center px-1' : 'gap-2 px-3'
-            } py-1.5 text-[11px] text-[#65716A] dark:text-[#737D76]`}
-            title={
-              syncStatus === 'online-synced'
-                ? 'Online and synced with Cloud Firestore'
-                : syncStatus === 'syncing'
-                  ? 'Syncing changes to Cloud Firestore'
-                  : syncStatus === 'offline'
-                    ? 'Offline — changes saved locally and queued'
-                    : 'Sync error detected'
-            }
-          >
-            {syncStatus === 'online-synced' && (
-              <Cloud className="h-3.5 w-3.5 shrink-0 text-[#299E49] dark:text-[#62E66B]" />
-            )}
-            {syncStatus === 'syncing' && (
-              <RefreshCw className="h-3.5 w-3.5 shrink-0 text-amber-500 animate-spin" />
-            )}
-            {syncStatus === 'offline' && (
-              <CloudOff className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-            )}
-            {syncStatus === 'error' && (
-              <CloudOff className="h-3.5 w-3.5 shrink-0 text-red-500" />
-            )}
-            {!isCompact && (
-              <span className="truncate">
-                {syncStatus === 'online-synced'
-                  ? 'Online · Synced'
-                  : syncStatus === 'syncing'
-                    ? 'Syncing...'
-                    : syncStatus === 'offline'
-                      ? 'Offline · Queued locally'
-                      : 'Sync error'}
+          {syncStatus === 'error' ? (
+            <button
+              type="button"
+              onClick={retrySync}
+              title={syncErrorMessage || 'Sync failed — click to retry'}
+              className={`mt-2 w-full flex items-center ${
+                isCompact ? 'justify-center px-1' : 'justify-between gap-2 px-3'
+              } py-1.5 rounded-lg text-[11px] text-red-600 dark:text-red-400 hover:bg-red-500/10 transition cursor-pointer`}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                {!isCompact && <span className="truncate font-medium">Sync Failed · Retry</span>}
               </span>
-            )}
-          </div>
+            </button>
+          ) : (
+            <div
+              className={`mt-2 flex items-center ${
+                isCompact ? 'justify-center px-1' : 'gap-2 px-3'
+              } py-1.5 text-[11px] text-[#65716A] dark:text-[#737D76]`}
+              title={
+                syncStatus === 'online-synced'
+                  ? 'Synced with Cloud Firestore'
+                  : syncStatus === 'syncing'
+                    ? 'Syncing changes to Cloud Firestore'
+                    : hasPendingSync
+                      ? 'Offline — changes saved locally and queued for sync'
+                      : 'Offline — workspace available locally'
+              }
+            >
+              {syncStatus === 'online-synced' && (
+                <Cloud className="h-3.5 w-3.5 shrink-0 text-[#299E49] dark:text-[#62E66B]" />
+              )}
+              {syncStatus === 'syncing' && (
+                <RefreshCw className="h-3.5 w-3.5 shrink-0 text-amber-500 animate-spin" />
+              )}
+              {syncStatus === 'offline' && (
+                <CloudOff className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+              )}
+              {!isCompact && (
+                <span className="truncate">
+                  {syncStatus === 'online-synced'
+                    ? 'Synced'
+                    : syncStatus === 'syncing'
+                      ? 'Syncing...'
+                      : hasPendingSync
+                        ? 'Offline · Queued locally'
+                        : 'Offline'}
+                </span>
+              )}
+            </div>
+          )}
         </div>
       </div>
     );

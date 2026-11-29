@@ -7,20 +7,30 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 const DEFAULT_APP_URL = 'https://ais-pre-bxyjirbajxmeena4sphqzh-191331884575.europe-west1.run.app';
 
-function resolveAppUrl(): string {
-  const raw = process.env.APP_URL?.trim();
-  if (!raw || raw === 'MY_APP_URL') {
-    return DEFAULT_APP_URL;
+function normalizeOrigin(raw?: string): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed || trimmed === 'MY_APP_URL') {
+    return null;
   }
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
   try {
-    const parsed = new URL(raw);
+    const parsed = new URL(withScheme);
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
       return parsed.origin;
     }
   } catch {
-    // Fall back to default public URL if APP_URL is malformed
+    return null;
   }
-  return DEFAULT_APP_URL;
+  return null;
+}
+
+function resolveAppUrl(): string {
+  return (
+    normalizeOrigin(process.env.APP_URL) ||
+    normalizeOrigin(process.env.VERCEL_PROJECT_PRODUCTION_URL) ||
+    normalizeOrigin(process.env.VERCEL_URL) ||
+    DEFAULT_APP_URL
+  );
 }
 
 export default defineConfig(() => {

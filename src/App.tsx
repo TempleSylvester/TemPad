@@ -1,11 +1,14 @@
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
+  Cloud,
   CloudOff,
   Menu,
   Monitor,
   Moon,
   PanelRightClose,
   PanelRightOpen,
+  RefreshCw,
   Sun,
 } from 'lucide-react';
 import { TemPadProvider, useTemPad } from './context/TemPadContext';
@@ -44,7 +47,10 @@ const WorkspaceShell: React.FC = () => {
     needsOnboarding,
     preferences,
     updatePreferences,
-    isOnline,
+    syncStatus,
+    hasPendingSync,
+    syncErrorMessage,
+    retrySync,
     activeView,
     setActiveView,
     selectedJobId,
@@ -290,10 +296,45 @@ const WorkspaceShell: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {!isOnline && (
-              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-500 mr-1">
-                <CloudOff className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Offline Mode</span>
+            {syncStatus === 'error' ? (
+              <button
+                type="button"
+                onClick={retrySync}
+                title={syncErrorMessage || 'Sync failed — click to retry'}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/40 bg-red-500/10 px-2.5 py-1 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-500/15 transition cursor-pointer"
+              >
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">Sync Failed · Retry</span>
+              </button>
+            ) : syncStatus === 'offline' ? (
+              <span
+                title={
+                  hasPendingSync
+                    ? 'Offline — changes saved locally and queued to sync automatically'
+                    : 'Offline — all local data remains accessible'
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-600 dark:text-amber-400"
+              >
+                <CloudOff className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">
+                  {hasPendingSync ? 'Offline · Saved locally' : 'Offline'}
+                </span>
+              </span>
+            ) : syncStatus === 'syncing' ? (
+              <span
+                title="Synchronizing changes with cloud database..."
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-600 dark:text-amber-400"
+              >
+                <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                <span className="hidden sm:inline">Syncing...</span>
+              </span>
+            ) : (
+              <span
+                title="Online and synced with Cloud Firestore"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#DCE3DE] dark:border-[#343B36] bg-[#F6F8F6] dark:bg-[#1B201D] px-2.5 py-1 text-xs font-medium text-[#299E49] dark:text-[#62E66B]"
+              >
+                <Cloud className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">Synced</span>
               </span>
             )}
 

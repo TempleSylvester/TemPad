@@ -1,7 +1,9 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut as firebaseSignOut,
   type User,
 } from 'firebase/auth';
@@ -9,12 +11,15 @@ import {
   collection,
   deleteDoc,
   doc,
+  enableNetwork,
   getDocs,
   onSnapshot,
+  onSnapshotsInSync,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  waitForPendingWrites,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -102,9 +107,40 @@ function sanitizeStickyColor(val: unknown): StickyColor {
     : 'yellow';
 }
 
+const LAST_SYNC_KEY = (uid: string) => `tempad_last_synced_${uid}`;
+const PENDING_QUEUE_KEY = (uid: string) => `tempad_pending_queue_${uid}`;
+
+function readStoredNumber(key: string): number | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const num = Number(raw);
+    return Number.isFinite(num) && num > 0 ? num : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredValue(key: string, val: string | null) {
+  try {
+    if (val === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, val);
+  } catch {
+    // Ignore storage quota or private-browsing errors
+  }
+}
+
+function dedupeById<T extends { id: string }>(items: T[]): T[] {
+  const seen = new Map<string, T>();
+  for (const item of items) {
+    seen.set(item.id, item);
+  }
+  return Array.from(seen.values());
+}
+
 function sanitizeChecklist(raw: unknown): ChecklistItem[] {
   if (!Array.isArray(raw)) return [];
-  return raw
+  const list = raw
     .slice(0, 100)
     .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
     .map((item) => ({
@@ -114,6 +150,7 @@ function sanitizeChecklist(raw: unknown): ChecklistItem[] {
       completed: Boolean(item.completed),
       dueDate: clampString(item.dueDate, 40),
     }));
+  return dedupeById(list);
 }
 
 function sanitizeReferenceLinks(raw: unknown): ReferenceLink[] {
@@ -130,7 +167,7 @@ function sanitizeReferenceLinks(raw: unknown): ReferenceLink[] {
       url: clampString(safeUrl, 1000),
     });
   }
-  return results;
+  return dedupeById(results);
 }
 
 function sanitizeAttachments(raw: unknown): AttachmentMeta[] {
@@ -152,7 +189,7 @@ function sanitizeAttachments(raw: unknown): AttachmentMeta[] {
       ...(safePreview ? { previewDataUrl: safePreview } : {}),
     });
   }
-  return results;
+  return dedupeById(results);
 }
 
 function sanitizePayment(raw: unknown): JobPayment {
@@ -240,9 +277,64 @@ function sanitizePreferencesPatch(
   return clean;
 }
 
+export interface AuthErrorInfo {
+  code: string;
+  title: string;
+  message: string;
+}
+
+function getAuthErrorCode(err: unknown): string {
+  if (typeof err === 'object' && err !== null && 'code' in err) {
+    return String((err as { code?: unknown }).code || '');
+  }
+  return '';
+}
+
+function formatAuthError(err: unknown): AuthErrorInfo {
+  const code = getAuthErrorCode(err);
+  const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+
+  if (code === 'auth/unauthorized-domain') {
+    return {
+      code,
+      title: 'Domain not authorized for Google Sign-In',
+      message: `"${host}" is not listed under Firebase Authorized Domains yet. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains, then try again.`,
+    };
+  }
+  if (code === 'auth/popup-blocked') {
+    return {
+      code,
+      title: 'Sign-in popup was blocked',
+      message:
+        'Your browser blocked the Google Sign-In popup. Allow popups for this site or continue with full-page redirect sign-in.',
+    };
+  }
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return {
+      code,
+      title: 'Sign-in cancelled',
+      message: 'The Google Sign-In window closed before finishing. Click "Continue with Google" to try again.',
+    };
+  }
+  if (code === 'auth/network-request-failed') {
+    return {
+      code,
+      title: 'Network error during sign-in',
+      message: 'Could not reach Google authentication servers. Check your internet connection and try again.',
+    };
+  }
+
+  return {
+    code: code || 'auth/unknown',
+    title: 'Google sign-in failed',
+    message: err instanceof Error ? err.message : 'Unable to sign in with Google. Please try again.',
+  };
+}
+
 interface TemPadContextValue {
   user: User | null;
   authLoading: boolean;
+  authError: AuthErrorInfo | null;
   dataLoading: boolean;
   profile: UserProfile | null;
   needsOnboarding: boolean;
@@ -250,6 +342,9 @@ interface TemPadContextValue {
   resolvedTheme: 'dark' | 'light';
   isOnline: boolean;
   syncStatus: SyncStatus;
+  hasPendingSync: boolean;
+  syncErrorMessage: string | null;
+  retrySync: () => Promise<void>;
   lastSyncedAt: number | null;
   jobs: Job[];
   tasks: QuickTask[];
@@ -267,7 +362,7 @@ interface TemPadContextValue {
   toasts: ToastMessage[];
   showToast: (toast: Omit<ToastMessage, 'id'>) => void;
   dismissToast: (id: string) => void;
-  signInWithGoogle: () => Promise<void>;
+  signInWithGoogle: (options?: { useRedirect?: boolean }) => Promise<void>;
   signOut: () => Promise<void>;
   saveOnboardingProfile: (displayName: string, photoURL?: string) => Promise<void>;
   updateProfile: (patch: { displayName?: string; photoURL?: string }) => Promise<void>;
@@ -310,6 +405,7 @@ const TemPadContext = createContext<TemPadContextValue | null>(null);
 export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [authError, setAuthError] = useState<AuthErrorInfo | null>(null);
   const [dataLoading, setDataLoading] = useState(false);
 
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -328,8 +424,11 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [activity, setActivity] = useState<ActivityEntry[]>([]);
   const [devices, setDevices] = useState<ConnectedDevice[]>([]);
 
-  const [hasPendingWrites, setHasPendingWrites] = useState(false);
-  const [syncError, setSyncError] = useState(false);
+  const [pendingCollections, setPendingCollections] = useState<Record<string, boolean>>({});
+  const [pendingWriteOps, setPendingWriteOps] = useState(0);
+  const [localQueuePending, setLocalQueuePending] = useState(false);
+  const [isReconnectingSync, setIsReconnectingSync] = useState(false);
+  const [syncErrorMessage, setSyncErrorMessage] = useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
 
   const [activeView, setActiveView] = useState<AppView>('jobs');
@@ -340,6 +439,10 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const isOnline = useOnlineStatus();
   const resolvedTheme = useThemeEffect(preferences.theme);
   const deviceInfo = useMemo(() => getDeviceInfo(), []);
+  const jobsRef = useRef<Job[]>(jobs);
+  jobsRef.current = jobs;
+  const wasOnlineRef = useRef<boolean>(isOnline);
+  const hadOfflineQueueRef = useRef<boolean>(false);
 
   const showToast = useCallback((toast: Omit<ToastMessage, 'id'>) => {
     const id = generateId('toast');
@@ -353,12 +456,111 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  // Auth listener
+  const markSyncedNow = useCallback((uid?: string) => {
+    const now = Date.now();
+    setLastSyncedAt(now);
+    setSyncErrorMessage(null);
+    if (uid) {
+      writeStoredValue(LAST_SYNC_KEY(uid), String(now));
+    }
+  }, []);
+
+  const reportStructuredError = useCallback(
+    (err: unknown, operationType: OperationType, path: string | null) => {
+      try {
+        handleFirestoreError(err, operationType, path);
+      } catch (structuredErr) {
+        console.error(structuredErr);
+      }
+    },
+    []
+  );
+
+  const runOfflineWrite = useCallback(
+    async (operationType: OperationType, path: string, writeFn: () => Promise<void>) => {
+      const uid = auth.currentUser?.uid;
+      setPendingWriteOps((c) => c + 1);
+      setLocalQueuePending(true);
+      if (uid) {
+        writeStoredValue(PENDING_QUEUE_KEY(uid), '1');
+      }
+      if (!navigator.onLine) {
+        hadOfflineQueueRef.current = true;
+      }
+
+      const writePromise = writeFn().then(
+        () => {
+          setPendingWriteOps((c) => Math.max(0, c - 1));
+          markSyncedNow(uid);
+        },
+        (err) => {
+          setPendingWriteOps((c) => Math.max(0, c - 1));
+          const code = getAuthErrorCode(err);
+          // Network/offline interruptions stay queued in Firestore IndexedDB — do not mark as Sync Failed
+          if (
+            code === 'unavailable' ||
+            code === 'network-request-failed' ||
+            !navigator.onLine
+          ) {
+            hadOfflineQueueRef.current = true;
+            return;
+          }
+          reportStructuredError(err, operationType, path);
+          const msg =
+            code === 'permission-denied'
+              ? 'Sync blocked by security rules. Please check your sign-in session and retry.'
+              : 'Some changes could not sync to the cloud. Tap Retry to sync again.';
+          setSyncErrorMessage(msg);
+          showToast({
+            type: 'error',
+            title: 'Sync failed',
+            description: msg,
+          });
+        }
+      );
+
+      // While offline (or on slow/dropping networks), return immediately after local IndexedDB queueing
+      if (!navigator.onLine) {
+        await Promise.resolve();
+        return;
+      }
+
+      await Promise.race([
+        writePromise,
+        new Promise<void>((resolve) => {
+          window.setTimeout(resolve, 450);
+        }),
+      ]);
+    },
+    [markSyncedNow, reportStructuredError, showToast]
+  );
+
+  // Auth listener + redirect result completion
   useEffect(() => {
+    let mounted = true;
+
+    getRedirectResult(auth).catch((err) => {
+      if (!mounted) return;
+      const formatted = formatAuthError(err);
+      setAuthError(formatted);
+      showToast({
+        type: 'error',
+        title: formatted.title,
+        description: formatted.message,
+      });
+    });
+
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
+      if (!mounted) return;
       setUser(firebaseUser);
       setAuthLoading(false);
-      if (!firebaseUser) {
+      if (firebaseUser) {
+        setAuthError(null);
+        setLastSyncedAt(readStoredNumber(LAST_SYNC_KEY(firebaseUser.uid)));
+        const hasPersistedQueue = Boolean(localStorage.getItem(PENDING_QUEUE_KEY(firebaseUser.uid)));
+        setLocalQueuePending(hasPersistedQueue);
+        hadOfflineQueueRef.current = hasPersistedQueue;
+      } else {
         setProfile(null);
         setProfileLoaded(false);
         setJobs([]);
@@ -368,64 +570,82 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setActivity([]);
         setDevices([]);
         setSelectedJobId(null);
+        setPendingCollections({});
+        setPendingWriteOps(0);
+        setLocalQueuePending(false);
+        setSyncErrorMessage(null);
+        setLastSyncedAt(null);
       }
     });
-    return unsub;
-  }, []);
 
-  // Register / heartbeat current device once profile exists
-  useEffect(() => {
-    if (!user || !profile?.onboardingComplete) return;
-    const deviceRef = doc(db, 'users', user.uid, 'devices', deviceInfo.deviceId);
-    const syncDevice = async () => {
-      try {
-        const existingSnap = await getDocs(
-          query(collection(db, 'users', user.uid, 'devices'), where('uid', '==', user.uid))
-        );
-        const alreadyExists = existingSnap.docs.some((d) => d.id === deviceInfo.deviceId);
-        if (alreadyExists) {
-          await updateDoc(deviceRef, {
-            deviceName: clampString(deviceInfo.deviceName, 120),
-            deviceType: clampString(deviceInfo.deviceType, 60),
-            browser: clampString(deviceInfo.browser, 80),
-            os: clampString(deviceInfo.os, 80),
-            revoked: false,
-            lastSyncAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          await setDoc(deviceRef, {
-            id: deviceInfo.deviceId,
-            uid: user.uid,
-            deviceName: clampString(deviceInfo.deviceName, 120),
-            deviceType: clampString(deviceInfo.deviceType, 60),
-            browser: clampString(deviceInfo.browser, 80),
-            os: clampString(deviceInfo.os, 80),
-            revoked: false,
-            lastSyncAt: serverTimestamp(),
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-      } catch {
-        // non-fatal when offline
-      }
+    return () => {
+      mounted = false;
+      unsub();
     };
-    syncDevice();
+  }, [showToast]);
+
+  const syncCurrentDevice = useCallback(async () => {
+    if (!user || !profile?.onboardingComplete || !navigator.onLine) return;
+    const deviceRef = doc(db, 'users', user.uid, 'devices', deviceInfo.deviceId);
+    try {
+      const existingSnap = await getDocs(
+        query(collection(db, 'users', user.uid, 'devices'), where('uid', '==', user.uid))
+      );
+      const alreadyExists = existingSnap.docs.some((d) => d.id === deviceInfo.deviceId);
+      if (alreadyExists) {
+        await updateDoc(deviceRef, {
+          deviceName: clampString(deviceInfo.deviceName, 120),
+          deviceType: clampString(deviceInfo.deviceType, 60),
+          browser: clampString(deviceInfo.browser, 80),
+          os: clampString(deviceInfo.os, 80),
+          revoked: false,
+          lastSyncAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(deviceRef, {
+          id: deviceInfo.deviceId,
+          uid: user.uid,
+          deviceName: clampString(deviceInfo.deviceName, 120),
+          deviceType: clampString(deviceInfo.deviceType, 60),
+          browser: clampString(deviceInfo.browser, 80),
+          os: clampString(deviceInfo.os, 80),
+          revoked: false,
+          lastSyncAt: serverTimestamp(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // non-fatal when offline
+    }
   }, [user, profile?.onboardingComplete, deviceInfo]);
+
+  // Register / heartbeat current device once profile exists and whenever online
+  useEffect(() => {
+    if (!isOnline) return;
+    syncCurrentDevice();
+  }, [isOnline, syncCurrentDevice]);
 
   // Real-time Firestore listeners scoped strictly to authenticated UID
   useEffect(() => {
     if (!user) return;
     const uid = user.uid;
     setDataLoading(true);
-    setSyncError(false);
+    setSyncErrorMessage(null);
+
+    const setColPending = (key: string, pending: boolean) => {
+      setPendingCollections((prev) =>
+        prev[key] === pending ? prev : { ...prev, [key]: pending }
+      );
+    };
 
     const profilePath = `users/${uid}`;
     const unsubProfile = onSnapshot(
       doc(db, 'users', uid),
       { includeMetadataChanges: true },
       (snap) => {
+        setColPending('profile', snap.metadata.hasPendingWrites);
         setProfileLoaded(true);
         if (snap.exists()) {
           const data = snap.data() as UserProfile;
@@ -434,14 +654,14 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           setProfile(null);
         }
         if (!snap.metadata.fromCache) {
-          setLastSyncedAt(Date.now());
+          markSyncedNow(uid);
         }
         setDataLoading(false);
       },
       (err) => {
-        setSyncError(true);
+        setSyncErrorMessage('Could not load workspace profile from cloud.');
         setDataLoading(false);
-        handleFirestoreError(err, OperationType.GET, profilePath);
+        reportStructuredError(err, OperationType.GET, profilePath);
       }
     );
 
@@ -450,6 +670,7 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       doc(db, 'users', uid, 'preferences', 'main'),
       { includeMetadataChanges: true },
       (snap) => {
+        setColPending('preferences', snap.metadata.hasPendingWrites);
         if (snap.exists()) {
           const data = snap.data() as UserPreferences;
           setPreferences({
@@ -462,10 +683,11 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             hiddenNavItems: Array.isArray(data.hiddenNavItems) ? data.hiddenNavItems : [],
           });
         }
+        if (!snap.metadata.fromCache) markSyncedNow(uid);
       },
       (err) => {
-        setSyncError(true);
-        handleFirestoreError(err, OperationType.GET, prefPath);
+        setSyncErrorMessage('Could not sync preferences.');
+        reportStructuredError(err, OperationType.GET, prefPath);
       }
     );
 
@@ -474,8 +696,8 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       query(collection(db, 'users', uid, 'jobs'), where('uid', '==', uid)),
       { includeMetadataChanges: true },
       (snap) => {
-        setHasPendingWrites(snap.metadata.hasPendingWrites);
-        if (!snap.metadata.fromCache) setLastSyncedAt(Date.now());
+        setColPending('jobs', snap.metadata.hasPendingWrites);
+        if (!snap.metadata.fromCache) markSyncedNow(uid);
         const list: Job[] = snap.docs.map((d) => {
           const raw = d.data({ serverTimestamps: 'estimate' }) as Job;
           return {
@@ -488,8 +710,8 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setJobs(list);
       },
       (err) => {
-        setSyncError(true);
-        handleFirestoreError(err, OperationType.LIST, jobsPath);
+        setSyncErrorMessage('Could not sync client jobs.');
+        reportStructuredError(err, OperationType.LIST, jobsPath);
       }
     );
 
@@ -498,6 +720,8 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       query(collection(db, 'users', uid, 'tasks'), where('uid', '==', uid)),
       { includeMetadataChanges: true },
       (snap) => {
+        setColPending('tasks', snap.metadata.hasPendingWrites);
+        if (!snap.metadata.fromCache) markSyncedNow(uid);
         const list: QuickTask[] = snap.docs.map((d) => {
           const raw = d.data({ serverTimestamps: 'estimate' }) as QuickTask;
           return {
@@ -510,8 +734,8 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setTasks(list);
       },
       (err) => {
-        setSyncError(true);
-        handleFirestoreError(err, OperationType.LIST, tasksPath);
+        setSyncErrorMessage('Could not sync quick tasks.');
+        reportStructuredError(err, OperationType.LIST, tasksPath);
       }
     );
 
@@ -520,6 +744,8 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       query(collection(db, 'users', uid, 'notes'), where('uid', '==', uid)),
       { includeMetadataChanges: true },
       (snap) => {
+        setColPending('notes', snap.metadata.hasPendingWrites);
+        if (!snap.metadata.fromCache) markSyncedNow(uid);
         const list: StickyNote[] = snap.docs.map((d) => {
           const raw = d.data({ serverTimestamps: 'estimate' }) as StickyNote;
           return {
@@ -532,8 +758,8 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setNotes(list);
       },
       (err) => {
-        setSyncError(true);
-        handleFirestoreError(err, OperationType.LIST, notesPath);
+        setSyncErrorMessage('Could not sync sticky notes.');
+        reportStructuredError(err, OperationType.LIST, notesPath);
       }
     );
 
@@ -542,6 +768,8 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       query(collection(db, 'users', uid, 'reminders'), where('uid', '==', uid)),
       { includeMetadataChanges: true },
       (snap) => {
+        setColPending('reminders', snap.metadata.hasPendingWrites);
+        if (!snap.metadata.fromCache) markSyncedNow(uid);
         const list: Reminder[] = snap.docs.map((d) => {
           const raw = d.data({ serverTimestamps: 'estimate' }) as Reminder;
           return {
@@ -554,8 +782,8 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setReminders(list);
       },
       (err) => {
-        setSyncError(true);
-        handleFirestoreError(err, OperationType.LIST, remindersPath);
+        setSyncErrorMessage('Could not sync reminders.');
+        reportStructuredError(err, OperationType.LIST, remindersPath);
       }
     );
 
@@ -564,6 +792,7 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       query(collection(db, 'users', uid, 'activity'), where('uid', '==', uid)),
       { includeMetadataChanges: true },
       (snap) => {
+        setColPending('activity', snap.metadata.hasPendingWrites);
         const list: ActivityEntry[] = snap.docs
           .map((d) => {
             const raw = d.data({ serverTimestamps: 'estimate' }) as ActivityEntry;
@@ -577,8 +806,8 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setActivity(list);
       },
       (err) => {
-        setSyncError(true);
-        handleFirestoreError(err, OperationType.LIST, activityPath);
+        setSyncErrorMessage('Could not sync activity feed.');
+        reportStructuredError(err, OperationType.LIST, activityPath);
       }
     );
 
@@ -600,10 +829,18 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         setDevices(list);
       },
       (err) => {
-        setSyncError(true);
-        handleFirestoreError(err, OperationType.LIST, devicesPath);
+        reportStructuredError(err, OperationType.LIST, devicesPath);
       }
     );
+
+    const unsubInSync = onSnapshotsInSync(db, () => {
+      if (navigator.onLine) {
+        setPendingCollections({});
+        setLocalQueuePending(false);
+        writeStoredValue(PENDING_QUEUE_KEY(uid), null);
+        markSyncedNow(uid);
+      }
+    });
 
     return () => {
       unsubProfile();
@@ -614,23 +851,90 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       unsubReminders();
       unsubActivity();
       unsubDevices();
+      unsubInSync();
     };
-  }, [user]);
+  }, [user, markSyncedNow, reportStructuredError]);
+
+  const flushPendingSync = useCallback(
+    async (announceIfQueued = false) => {
+      if (!user || !navigator.onLine) return;
+      const uid = user.uid;
+      setIsReconnectingSync(true);
+      setSyncErrorMessage(null);
+      try {
+        await enableNetwork(db);
+        await waitForPendingWrites(db);
+        setPendingCollections({});
+        setLocalQueuePending(false);
+        writeStoredValue(PENDING_QUEUE_KEY(uid), null);
+        markSyncedNow(uid);
+        syncCurrentDevice();
+        if (announceIfQueued && hadOfflineQueueRef.current) {
+          hadOfflineQueueRef.current = false;
+          showToast({
+            type: 'success',
+            title: 'Back online',
+            description: 'Offline changes have been synced to your cloud workspace.',
+          });
+        }
+      } catch (err) {
+        const code = getAuthErrorCode(err);
+        if (code !== 'unavailable' && code !== 'network-request-failed' && navigator.onLine) {
+          setSyncErrorMessage('Automatic sync could not complete. Tap Retry to sync again.');
+        }
+      } finally {
+        setIsReconnectingSync(false);
+      }
+    },
+    [user, markSyncedNow, syncCurrentDevice, showToast]
+  );
+
+  // Automatic background synchronization when connectivity is restored
+  useEffect(() => {
+    const cameBackOnline = !wasOnlineRef.current && isOnline;
+    wasOnlineRef.current = isOnline;
+
+    if (!isOnline) return;
+    if (cameBackOnline || localQueuePending || syncErrorMessage) {
+      flushPendingSync(cameBackOnline);
+    }
+  }, [isOnline, localQueuePending, syncErrorMessage, flushPendingSync]);
+
+  const retrySync = useCallback(async () => {
+    if (!navigator.onLine) {
+      showToast({
+        type: 'warning',
+        title: 'Still offline',
+        description: 'Your changes stay safely stored locally and will sync automatically when online.',
+      });
+      return;
+    }
+    await flushPendingSync(false);
+    showToast({ type: 'success', title: 'Workspace synchronized' });
+  }, [flushPendingSync, showToast]);
+
+  const hasPendingSync = useMemo(() => {
+    return (
+      pendingWriteOps > 0 ||
+      localQueuePending ||
+      Object.values(pendingCollections).some(Boolean)
+    );
+  }, [pendingWriteOps, localQueuePending, pendingCollections]);
 
   const syncStatus: SyncStatus = useMemo(() => {
-    if (syncError) return 'error';
+    if (syncErrorMessage) return 'error';
     if (!isOnline) return 'offline';
-    if (hasPendingWrites) return 'syncing';
+    if (hasPendingSync || isReconnectingSync) return 'syncing';
     return 'online-synced';
-  }, [syncError, isOnline, hasPendingWrites]);
+  }, [syncErrorMessage, isOnline, hasPendingSync, isReconnectingSync]);
 
   const logActivity = useCallback(
     async (jobId: string, jobName: string, action: string, detail: string) => {
       if (!user) return;
       const id = generateId('act');
       const path = `users/${user.uid}/activity/${id}`;
-      try {
-        await setDoc(doc(db, 'users', user.uid, 'activity', id), {
+      await runOfflineWrite(OperationType.CREATE, path, () =>
+        setDoc(doc(db, 'users', user.uid, 'activity', id), {
           id,
           uid: user.uid,
           jobId: clampString(jobId, 128),
@@ -638,26 +942,60 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           action: clampString(action, 80) || 'Updated',
           detail: clampString(detail, 300),
           createdAt: serverTimestamp(),
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, path);
-      }
+        })
+      );
     },
-    [user]
+    [user, runOfflineWrite]
   );
 
-  const signInWithGoogle = useCallback(async () => {
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      showToast({
-        type: 'error',
-        title: 'Google sign-in failed',
-        description: err instanceof Error ? err.message : 'Could not complete sign-in.',
-      });
-      throw err;
-    }
-  }, [showToast]);
+  const signInWithGoogle = useCallback(
+    async (options?: { useRedirect?: boolean }) => {
+      setAuthError(null);
+      const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
+
+      try {
+        if (options?.useRedirect && !isInIframe) {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        }
+        await signInWithPopup(auth, googleProvider);
+      } catch (err) {
+        const code = getAuthErrorCode(err);
+
+        // Automatically fall back to redirect sign-in when browser blocks popups in a top-level tab
+        if (
+          (code === 'auth/popup-blocked' ||
+            code === 'auth/operation-not-supported-in-this-environment') &&
+          !isInIframe &&
+          !options?.useRedirect
+        ) {
+          try {
+            await signInWithRedirect(auth, googleProvider);
+            return;
+          } catch (redirectErr) {
+            const formattedRedirect = formatAuthError(redirectErr);
+            setAuthError(formattedRedirect);
+            showToast({
+              type: 'error',
+              title: formattedRedirect.title,
+              description: formattedRedirect.message,
+            });
+            throw new Error(formattedRedirect.message);
+          }
+        }
+
+        const formatted = formatAuthError(err);
+        setAuthError(formatted);
+        showToast({
+          type: 'error',
+          title: formatted.title,
+          description: formatted.message,
+        });
+        throw new Error(formatted.message);
+      }
+    },
+    [showToast]
+  );
 
   const signOut = useCallback(async () => {
     await firebaseSignOut(auth);
@@ -673,8 +1011,8 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const userPath = `users/${user.uid}`;
       const prefPath = `users/${user.uid}/preferences/main`;
 
-      try {
-        await setDoc(doc(db, 'users', user.uid), {
+      await runOfflineWrite(OperationType.WRITE, userPath, () =>
+        setDoc(doc(db, 'users', user.uid), {
           uid: user.uid,
           email: clampString(user.email || '', 200),
           displayName: cleanName,
@@ -682,49 +1020,47 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           onboardingComplete: true,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        });
+        })
+      );
 
-        await setDoc(doc(db, 'users', user.uid, 'preferences', 'main'), {
+      await runOfflineWrite(OperationType.WRITE, prefPath, () =>
+        setDoc(doc(db, 'users', user.uid, 'preferences', 'main'), {
           uid: user.uid,
           ...DEFAULT_PREFERENCES,
           theme: getInitialLocalTheme(),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        });
+        })
+      );
 
-        showToast({ type: 'success', title: `Welcome to TemPad, ${cleanName}` });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `${userPath} | ${prefPath}`);
-      }
+      showToast({ type: 'success', title: `Welcome to TemPad, ${cleanName}` });
     },
-    [user, showToast]
+    [user, runOfflineWrite, showToast]
   );
 
   const updateProfile = useCallback(
     async (patch: { displayName?: string; photoURL?: string }) => {
       if (!user || !profile) return;
       const path = `users/${user.uid}`;
-      try {
-        const nextPhoto =
-          patch.photoURL !== undefined
-            ? patch.photoURL.trim()
-              ? clampString(sanitizeHttpUrl(patch.photoURL), 1000)
-              : ''
-            : sanitizeHttpUrl(profile.photoURL);
-        await updateDoc(doc(db, 'users', user.uid), {
+      const nextPhoto =
+        patch.photoURL !== undefined
+          ? patch.photoURL.trim()
+            ? clampString(sanitizeHttpUrl(patch.photoURL), 1000)
+            : ''
+          : sanitizeHttpUrl(profile.photoURL);
+      await runOfflineWrite(OperationType.UPDATE, path, () =>
+        updateDoc(doc(db, 'users', user.uid), {
           displayName:
             patch.displayName !== undefined
               ? clampString(patch.displayName, 100) || profile.displayName
               : profile.displayName,
           photoURL: nextPhoto,
           updatedAt: serverTimestamp(),
-        });
-        showToast({ type: 'success', title: 'Profile updated' });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
-      }
+        })
+      );
+      showToast({ type: 'success', title: 'Profile updated' });
     },
-    [user, profile, showToast]
+    [user, profile, runOfflineWrite, showToast]
   );
 
   const updatePreferences = useCallback(
@@ -737,31 +1073,32 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!user) return;
 
       const path = `users/${user.uid}/preferences/main`;
-      try {
-        const ref = doc(db, 'users', user.uid, 'preferences', 'main');
-        const nextPrefs = {
-          ...preferences,
-          ...cleanPatch,
-          uid: user.uid,
-        };
-        if (preferences.createdAt) {
-          await updateDoc(ref, {
+      const ref = doc(db, 'users', user.uid, 'preferences', 'main');
+      const nextPrefs = {
+        ...preferences,
+        ...cleanPatch,
+        uid: user.uid,
+      };
+
+      if (preferences.createdAt) {
+        await runOfflineWrite(OperationType.UPDATE, path, () =>
+          updateDoc(ref, {
             ...cleanPatch,
             updatedAt: serverTimestamp(),
-          });
-        } else {
-          await setDoc(ref, {
+          })
+        );
+      } else {
+        await runOfflineWrite(OperationType.WRITE, path, () =>
+          setDoc(ref, {
             ...DEFAULT_PREFERENCES,
             ...nextPrefs,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          });
-        }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
+          })
+        );
       }
     },
-    [user, preferences]
+    [user, preferences, runOfflineWrite]
   );
 
   const createReminder = useCallback(
@@ -769,8 +1106,8 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!user) return '';
       const id = input.id && /^[a-zA-Z0-9_\-]+$/.test(input.id) ? input.id : generateId('rem');
       const path = `users/${user.uid}/reminders/${id}`;
-      try {
-        await setDoc(doc(db, 'users', user.uid, 'reminders', id), {
+      await runOfflineWrite(OperationType.CREATE, path, () =>
+        setDoc(doc(db, 'users', user.uid, 'reminders', id), {
           id,
           uid: user.uid,
           title: clampString(input.title, 200) || 'Reminder',
@@ -785,13 +1122,11 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           completed: Boolean(input.completed),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        });
-        return id;
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, path);
-      }
+        })
+      );
+      return id;
     },
-    [user]
+    [user, runOfflineWrite]
   );
 
   const createJob = useCallback(
@@ -830,26 +1165,29 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         updatedAt: serverTimestamp(),
       };
 
-      try {
-        await setDoc(doc(db, 'users', user.uid, 'jobs', id), payload);
-        await logActivity(id, payload.clientName, 'Job created', `Created ${payload.clientName}${payload.jobTitle ? ` — ${payload.jobTitle}` : ''}`);
-        if (payload.reminderAt) {
-          await createReminder({
-            title: `Follow up: ${payload.clientName}`,
-            description: payload.jobTitle || 'Scheduled job reminder',
-            type: 'Starting a project',
-            jobId: safeJobIdForReminder,
-            jobName: payload.clientName,
-            triggerAt: payload.reminderAt,
-          });
-        }
-        showToast({ type: 'success', title: `Added "${payload.clientName}"` });
-        return id;
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, path);
+      await runOfflineWrite(OperationType.CREATE, path, () =>
+        setDoc(doc(db, 'users', user.uid, 'jobs', id), payload)
+      );
+      await logActivity(
+        id,
+        payload.clientName,
+        'Job created',
+        `Created ${payload.clientName}${payload.jobTitle ? ` — ${payload.jobTitle}` : ''}`
+      );
+      if (payload.reminderAt) {
+        await createReminder({
+          title: `Follow up: ${payload.clientName}`,
+          description: payload.jobTitle || 'Scheduled job reminder',
+          type: 'Starting a project',
+          jobId: safeJobIdForReminder,
+          jobName: payload.clientName,
+          triggerAt: payload.reminderAt,
+        });
       }
+      showToast({ type: 'success', title: `Added "${payload.clientName}"` });
+      return id;
     },
-    [user, logActivity, createReminder, showToast]
+    [user, runOfflineWrite, logActivity, createReminder, showToast]
   );
 
   const updateJob = useCallback(
@@ -859,7 +1197,7 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       activityDetail?: { action: string; detail: string }
     ) => {
       if (!user || !isValidDocId(jobId)) return;
-      const existingJob = jobs.find((j) => j.id === jobId);
+      const existingJob = jobsRef.current.find((j) => j.id === jobId);
       const path = `users/${user.uid}/jobs/${jobId}`;
 
       const cleanPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
@@ -887,40 +1225,36 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (patch.attachments !== undefined) cleanPatch.attachments = sanitizeAttachments(patch.attachments);
       if (patch.payment !== undefined) cleanPatch.payment = sanitizePayment(patch.payment);
 
-      try {
-        await updateDoc(doc(db, 'users', user.uid, 'jobs', jobId), cleanPatch);
-        if (activityDetail && existingJob) {
-          await logActivity(
-            jobId,
-            (cleanPatch.clientName as string) || existingJob.clientName,
-            activityDetail.action,
-            activityDetail.detail
-          );
-        }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
+      await runOfflineWrite(OperationType.UPDATE, path, () =>
+        updateDoc(doc(db, 'users', user.uid, 'jobs', jobId), cleanPatch)
+      );
+      if (activityDetail && existingJob) {
+        await logActivity(
+          jobId,
+          (cleanPatch.clientName as string) || existingJob.clientName,
+          activityDetail.action,
+          activityDetail.detail
+        );
       }
     },
-    [user, jobs, logActivity]
+    [user, runOfflineWrite, logActivity]
   );
 
   const deleteJob = useCallback(
     async (jobId: string) => {
       if (!user || !isValidDocId(jobId)) return;
-      const target = jobs.find((j) => j.id === jobId);
+      const target = jobsRef.current.find((j) => j.id === jobId);
       const path = `users/${user.uid}/jobs/${jobId}`;
-      try {
-        await deleteDoc(doc(db, 'users', user.uid, 'jobs', jobId));
-        if (selectedJobId === jobId) setSelectedJobId(null);
-        showToast({
-          type: 'info',
-          title: `Deleted "${target?.clientName || 'job'}"`,
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, path);
-      }
+      await runOfflineWrite(OperationType.DELETE, path, () =>
+        deleteDoc(doc(db, 'users', user.uid, 'jobs', jobId))
+      );
+      if (selectedJobId === jobId) setSelectedJobId(null);
+      showToast({
+        type: 'info',
+        title: `Deleted "${target?.clientName || 'job'}"`,
+      });
     },
-    [user, jobs, selectedJobId, showToast]
+    [user, selectedJobId, runOfflineWrite, showToast]
   );
 
   const duplicateJob = useCallback(
@@ -961,8 +1295,8 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!user) return '';
       const id = isValidDocId(input.id) ? input.id : generateId('tsk');
       const path = `users/${user.uid}/tasks/${id}`;
-      try {
-        await setDoc(doc(db, 'users', user.uid, 'tasks', id), {
+      await runOfflineWrite(OperationType.CREATE, path, () =>
+        setDoc(doc(db, 'users', user.uid, 'tasks', id), {
           id,
           uid: user.uid,
           title: clampString(input.title, 240) || 'Untitled Task',
@@ -974,22 +1308,20 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           notes: clampString(input.notes || '', 2000),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
+        })
+      );
+      if (input.reminderAt) {
+        await createReminder({
+          title: clampString(input.title, 200),
+          description: 'Quick task reminder',
+          type: 'Completing a task',
+          triggerAt: input.reminderAt,
         });
-        if (input.reminderAt) {
-          await createReminder({
-            title: clampString(input.title, 200),
-            description: 'Quick task reminder',
-            type: 'Completing a task',
-            triggerAt: input.reminderAt,
-          });
-        }
-        showToast({ type: 'success', title: 'Quick task added' });
-        return id;
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, path);
       }
+      showToast({ type: 'success', title: 'Quick task added' });
+      return id;
     },
-    [user, createReminder, showToast]
+    [user, runOfflineWrite, createReminder, showToast]
   );
 
   const updateTask = useCallback(
@@ -1005,26 +1337,22 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (patch.reminderAt !== undefined) cleanPatch.reminderAt = clampString(patch.reminderAt, 40);
       if (patch.notes !== undefined) cleanPatch.notes = clampString(patch.notes, 2000);
 
-      try {
-        await updateDoc(doc(db, 'users', user.uid, 'tasks', taskId), cleanPatch);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
-      }
+      await runOfflineWrite(OperationType.UPDATE, path, () =>
+        updateDoc(doc(db, 'users', user.uid, 'tasks', taskId), cleanPatch)
+      );
     },
-    [user]
+    [user, runOfflineWrite]
   );
 
   const deleteTask = useCallback(
     async (taskId: string) => {
       if (!user || !isValidDocId(taskId)) return;
       const path = `users/${user.uid}/tasks/${taskId}`;
-      try {
-        await deleteDoc(doc(db, 'users', user.uid, 'tasks', taskId));
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, path);
-      }
+      await runOfflineWrite(OperationType.DELETE, path, () =>
+        deleteDoc(doc(db, 'users', user.uid, 'tasks', taskId))
+      );
     },
-    [user]
+    [user, runOfflineWrite]
   );
 
   const convertTaskToJob = useCallback(
@@ -1052,8 +1380,8 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const id = isValidDocId(input.id) ? input.id : generateId('nte');
       const path = `users/${user.uid}/notes/${id}`;
       const orderNum = Number(input.order);
-      try {
-        await setDoc(doc(db, 'users', user.uid, 'notes', id), {
+      await runOfflineWrite(OperationType.CREATE, path, () =>
+        setDoc(doc(db, 'users', user.uid, 'notes', id), {
           id,
           uid: user.uid,
           title: clampString(input.title || '', 160),
@@ -1066,22 +1394,20 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           order: Number.isFinite(orderNum) ? orderNum : Date.now(),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
+        })
+      );
+      if (input.reminderAt) {
+        await createReminder({
+          title: clampString(input.title || input.content || 'Sticky Note Reminder', 200),
+          description: clampString(input.content || '', 500),
+          type: 'Custom activity',
+          triggerAt: input.reminderAt,
         });
-        if (input.reminderAt) {
-          await createReminder({
-            title: clampString(input.title || input.content || 'Sticky Note Reminder', 200),
-            description: clampString(input.content || '', 500),
-            type: 'Custom activity',
-            triggerAt: input.reminderAt,
-          });
-        }
-        showToast({ type: 'success', title: 'Sticky note saved' });
-        return id;
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, path);
       }
+      showToast({ type: 'success', title: 'Sticky note saved' });
+      return id;
     },
-    [user, createReminder, showToast]
+    [user, runOfflineWrite, createReminder, showToast]
   );
 
   const updateNote = useCallback(
@@ -1101,26 +1427,22 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         cleanPatch.order = Number.isFinite(orderNum) ? orderNum : 0;
       }
 
-      try {
-        await updateDoc(doc(db, 'users', user.uid, 'notes', noteId), cleanPatch);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
-      }
+      await runOfflineWrite(OperationType.UPDATE, path, () =>
+        updateDoc(doc(db, 'users', user.uid, 'notes', noteId), cleanPatch)
+      );
     },
-    [user]
+    [user, runOfflineWrite]
   );
 
   const deleteNote = useCallback(
     async (noteId: string) => {
       if (!user || !isValidDocId(noteId)) return;
       const path = `users/${user.uid}/notes/${noteId}`;
-      try {
-        await deleteDoc(doc(db, 'users', user.uid, 'notes', noteId));
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, path);
-      }
+      await runOfflineWrite(OperationType.DELETE, path, () =>
+        deleteDoc(doc(db, 'users', user.uid, 'notes', noteId))
+      );
     },
-    [user]
+    [user, runOfflineWrite]
   );
 
   const convertNoteToJob = useCallback(
@@ -1157,26 +1479,22 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (patch.snoozedUntil !== undefined) cleanPatch.snoozedUntil = clampString(patch.snoozedUntil, 50);
       if (patch.completed !== undefined) cleanPatch.completed = Boolean(patch.completed);
 
-      try {
-        await updateDoc(doc(db, 'users', user.uid, 'reminders', reminderId), cleanPatch);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
-      }
+      await runOfflineWrite(OperationType.UPDATE, path, () =>
+        updateDoc(doc(db, 'users', user.uid, 'reminders', reminderId), cleanPatch)
+      );
     },
-    [user]
+    [user, runOfflineWrite]
   );
 
   const deleteReminder = useCallback(
     async (reminderId: string) => {
       if (!user || !isValidDocId(reminderId)) return;
       const path = `users/${user.uid}/reminders/${reminderId}`;
-      try {
-        await deleteDoc(doc(db, 'users', user.uid, 'reminders', reminderId));
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, path);
-      }
+      await runOfflineWrite(OperationType.DELETE, path, () =>
+        deleteDoc(doc(db, 'users', user.uid, 'reminders', reminderId))
+      );
     },
-    [user]
+    [user, runOfflineWrite]
   );
 
   const snoozeReminder = useCallback(
@@ -1219,20 +1537,18 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     async (deviceId: string) => {
       if (!user || !isValidDocId(deviceId)) return;
       const path = `users/${user.uid}/devices/${deviceId}`;
-      try {
-        await updateDoc(doc(db, 'users', user.uid, 'devices', deviceId), {
+      await runOfflineWrite(OperationType.UPDATE, path, () =>
+        updateDoc(doc(db, 'users', user.uid, 'devices', deviceId), {
           revoked: true,
           updatedAt: serverTimestamp(),
-        });
-        showToast({ type: 'info', title: 'Device session removed from list' });
-        if (deviceId === deviceInfo.deviceId) {
-          await firebaseSignOut(auth);
-        }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
+        })
+      );
+      showToast({ type: 'info', title: 'Device session removed from list' });
+      if (deviceId === deviceInfo.deviceId) {
+        await firebaseSignOut(auth);
       }
     },
-    [user, deviceInfo.deviceId, showToast]
+    [user, deviceInfo.deviceId, runOfflineWrite, showToast]
   );
 
   const exportBackupJSON = useCallback(async () => {
@@ -1299,7 +1615,9 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           for (let i = 0; i < snap.docs.length; i += 400) {
             const batch = writeBatch(db);
             snap.docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
-            await batch.commit();
+            await runOfflineWrite(OperationType.DELETE, `users/${user.uid}/${colName}`, () =>
+              batch.commit()
+            );
           }
         }
       }
@@ -1446,6 +1764,14 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const deleteAccountAndData = useCallback(async () => {
     if (!user) return;
+    if (!navigator.onLine) {
+      showToast({
+        type: 'warning',
+        title: 'Internet connection required',
+        description: 'Connect to the internet to permanently delete your cloud account and data.',
+      });
+      return;
+    }
     const uid = user.uid;
     const subcollections = ['jobs', 'tasks', 'notes', 'reminders', 'activity', 'devices', 'preferences'] as const;
     try {
@@ -1460,6 +1786,8 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
       }
       await deleteDoc(doc(db, 'users', uid));
+      writeStoredValue(LAST_SYNC_KEY(uid), null);
+      writeStoredValue(PENDING_QUEUE_KEY(uid), null);
       await firebaseSignOut(auth);
       showToast({ type: 'info', title: 'Account data deleted' });
     } catch (err) {
@@ -1478,6 +1806,7 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const value: TemPadContextValue = {
     user,
     authLoading,
+    authError,
     dataLoading,
     profile,
     needsOnboarding,
@@ -1485,6 +1814,9 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     resolvedTheme,
     isOnline,
     syncStatus,
+    hasPendingSync,
+    syncErrorMessage,
+    retrySync,
     lastSyncedAt,
     jobs,
     tasks,

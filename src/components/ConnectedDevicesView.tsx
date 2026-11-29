@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Cloud, CloudOff, Laptop, LogOut, Smartphone, Tablet } from 'lucide-react';
+import { AlertTriangle, Cloud, CloudOff, Laptop, LogOut, RefreshCw, Smartphone, Tablet } from 'lucide-react';
 import { useTemPad } from '../context/TemPadContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { formatDateTimeValue, getDeviceInfo } from '../utils/formatters';
@@ -10,6 +10,8 @@ export const ConnectedDevicesView: React.FC = () => {
     devices,
     currentDeviceId,
     syncStatus,
+    hasPendingSync,
+    retrySync,
     lastSyncedAt,
     preferences,
     revokeDevice,
@@ -70,16 +72,31 @@ export const ConnectedDevicesView: React.FC = () => {
             <span className="mt-0.5 inline-flex items-center gap-1.5 font-medium text-[#18211B] dark:text-[#F2F5F2]">
               {syncStatus === 'offline' ? (
                 <CloudOff className="h-3.5 w-3.5 text-amber-500" />
+              ) : syncStatus === 'syncing' ? (
+                <RefreshCw className="h-3.5 w-3.5 text-amber-500 animate-spin" />
+              ) : syncStatus === 'error' ? (
+                <AlertTriangle className="h-3.5 w-3.5 text-red-500" />
               ) : (
                 <Cloud className="h-3.5 w-3.5 text-[#299E49] dark:text-[#62E66B]" />
               )}
               {syncStatus === 'online-synced'
-                ? 'Online & Synced'
+                ? 'Synced'
                 : syncStatus === 'syncing'
-                  ? 'Syncing changes'
+                  ? 'Syncing...'
                   : syncStatus === 'offline'
-                    ? 'Offline'
-                    : 'Sync Error'}
+                    ? hasPendingSync
+                      ? 'Offline · Queued locally'
+                      : 'Offline'
+                    : 'Sync Failed'}
+              {syncStatus === 'error' && (
+                <button
+                  type="button"
+                  onClick={retrySync}
+                  className="ml-1 text-[11px] font-semibold text-[#299E49] dark:text-[#62E66B] hover:underline cursor-pointer"
+                >
+                  Retry
+                </button>
+              )}
             </span>
           </div>
 

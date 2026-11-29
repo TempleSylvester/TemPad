@@ -133,7 +133,7 @@ export default defineConfig(() => {
           if (appUrl === DEFAULT_APP_URL) return;
           server.middlewares.use((req, res, next) => {
             if (req.url === '/robots.txt' || req.url === '/sitemap.xml') {
-              const filePath = path.resolve(__dirname, 'public', req.url.slice(1));
+              const filePath = path.resolve(import.meta.dirname, 'public', req.url.slice(1));
               if (fs.existsSync(filePath)) {
                 const content = fs.readFileSync(filePath, 'utf-8').split(DEFAULT_APP_URL).join(appUrl);
                 res.setHeader(
@@ -151,7 +151,7 @@ export default defineConfig(() => {
           if (error || appUrl === DEFAULT_APP_URL) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
+          const distDir = path.resolve(import.meta.dirname, 'dist');
           for (const fileName of ['robots.txt', 'sitemap.xml']) {
             const targetPath = path.resolve(distDir, fileName);
             if (fs.existsSync(targetPath)) {
@@ -171,8 +171,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -180,9 +180,45 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'react-vendor',
+                test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+                priority: 30,
+              },
+              {
+                name: 'firebase-network',
+                test: /[\\/]node_modules[\\/]@firebase[\\/]webchannel-wrapper[\\/]/,
+                priority: 28,
+              },
+              {
+                name: 'firebase-firestore',
+                test: /[\\/]node_modules[\\/]@firebase[\\/]firestore[\\/]/,
+                maxSize: 450000,
+                priority: 25,
+              },
+              {
+                name: 'firebase-core',
+                test: /[\\/]node_modules[\\/](firebase|@firebase)[\\/]/,
+                priority: 20,
+              },
+              {
+                name: 'ui-vendor',
+                test: /[\\/]node_modules[\\/](lucide-react|motion|framer-motion)[\\/]/,
+                priority: 15,
+              },
+            ],
+          },
+        },
+      },
+    },
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     server: {

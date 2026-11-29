@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import {
   AlertTriangle,
   Cloud,
@@ -13,30 +13,79 @@ import {
 } from 'lucide-react';
 import { TemPadProvider, useTemPad } from './context/TemPadContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { AuthScreen } from './components/AuthScreen';
-import { OnboardingScreen } from './components/OnboardingScreen';
 import { Sidebar } from './components/Sidebar';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { ContextPanel } from './components/ContextPanel';
 import { JobsView } from './components/JobsView';
-import { JobModal } from './components/JobModal';
-import { JobWorkspace } from './components/JobWorkspace';
-import { OverviewView } from './components/OverviewView';
-import { PriorityView } from './components/PriorityView';
-import { UpcomingView } from './components/UpcomingView';
-import { RemindersView, ReminderModal } from './components/RemindersView';
 import { ActiveReminderBanner } from './components/ActiveReminderBanner';
-import { StickyNotesView, StickyNoteModal } from './components/StickyNotesView';
-import { QuickTasksView } from './components/QuickTasksView';
-import { CompletedArchiveView } from './components/CompletedArchiveView';
-import { SettingsView } from './components/SettingsView';
-import { ConnectedDevicesView } from './components/ConnectedDevicesView';
-import { HelpAboutView } from './components/HelpAboutView';
 import { QuickCaptureButton } from './components/QuickCaptureButton';
-import { InstallPromptModal } from './components/InstallPromptModal';
 import { ToastContainer } from './components/ToastContainer';
 import { useSEO } from './hooks/useSEO';
 import type { Job, Reminder, StickyNote } from './types/tempad';
+
+const AuthScreen = lazy(() =>
+  import('./components/AuthScreen').then((m) => ({ default: m.AuthScreen }))
+);
+const OnboardingScreen = lazy(() =>
+  import('./components/OnboardingScreen').then((m) => ({ default: m.OnboardingScreen }))
+);
+const JobModal = lazy(() =>
+  import('./components/JobModal').then((m) => ({ default: m.JobModal }))
+);
+const JobWorkspace = lazy(() =>
+  import('./components/JobWorkspace').then((m) => ({ default: m.JobWorkspace }))
+);
+const OverviewView = lazy(() =>
+  import('./components/OverviewView').then((m) => ({ default: m.OverviewView }))
+);
+const PriorityView = lazy(() =>
+  import('./components/PriorityView').then((m) => ({ default: m.PriorityView }))
+);
+const UpcomingView = lazy(() =>
+  import('./components/UpcomingView').then((m) => ({ default: m.UpcomingView }))
+);
+const RemindersView = lazy(() =>
+  import('./components/RemindersView').then((m) => ({ default: m.RemindersView }))
+);
+const ReminderModal = lazy(() =>
+  import('./components/RemindersView').then((m) => ({ default: m.ReminderModal }))
+);
+const StickyNotesView = lazy(() =>
+  import('./components/StickyNotesView').then((m) => ({ default: m.StickyNotesView }))
+);
+const StickyNoteModal = lazy(() =>
+  import('./components/StickyNotesView').then((m) => ({ default: m.StickyNoteModal }))
+);
+const QuickTasksView = lazy(() =>
+  import('./components/QuickTasksView').then((m) => ({ default: m.QuickTasksView }))
+);
+const CompletedArchiveView = lazy(() =>
+  import('./components/CompletedArchiveView').then((m) => ({ default: m.CompletedArchiveView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const ConnectedDevicesView = lazy(() =>
+  import('./components/ConnectedDevicesView').then((m) => ({ default: m.ConnectedDevicesView }))
+);
+const HelpAboutView = lazy(() =>
+  import('./components/HelpAboutView').then((m) => ({ default: m.HelpAboutView }))
+);
+const InstallPromptModal = lazy(() =>
+  import('./components/InstallPromptModal').then((m) => ({ default: m.InstallPromptModal }))
+);
+
+const ViewLoadingFallback: React.FC = () => (
+  <div className="flex items-center justify-center py-16">
+    <div className="h-5 w-5 rounded-full border-2 border-[#299E49]/30 dark:border-[#62E66B]/30 border-t-[#299E49] dark:border-t-[#62E66B] animate-spin" />
+  </div>
+);
+
+const ScreenLoadingFallback: React.FC = () => (
+  <div className="min-h-screen flex flex-col items-center justify-center bg-[#F1F5F2] dark:bg-[#080B09] text-[#18211B] dark:text-[#F2F5F2] gap-4">
+    <div className="h-6 w-6 rounded-full border-2 border-[#299E49]/30 dark:border-[#62E66B]/30 border-t-[#299E49] dark:border-t-[#62E66B] animate-spin" />
+  </div>
+);
 
 const LOGO_URL = '/assets/aistudio/TemPad_Neon_Checkmark_Icon_af183147.png';
 
@@ -104,11 +153,19 @@ const WorkspaceShell: React.FC = () => {
   }
 
   if (!user) {
-    return <AuthScreen />;
+    return (
+      <Suspense fallback={<ScreenLoadingFallback />}>
+        <AuthScreen />
+      </Suspense>
+    );
   }
 
   if (needsOnboarding) {
-    return <OnboardingScreen />;
+    return (
+      <Suspense fallback={<ScreenLoadingFallback />}>
+        <OnboardingScreen />
+      </Suspense>
+    );
   }
 
   const selectedJob = selectedJobId ? jobs.find((j) => j.id === selectedJobId) || null : null;
@@ -399,7 +456,7 @@ const WorkspaceShell: React.FC = () => {
               </div>
             )}
 
-            {renderMainContent()}
+            <Suspense fallback={<ViewLoadingFallback />}>{renderMainContent()}</Suspense>
           </div>
         </main>
       </div>
@@ -422,43 +479,51 @@ const WorkspaceShell: React.FC = () => {
       />
 
       {/* Modals */}
-      <JobModal
-        key={editingJob?.id || 'new-job'}
-        open={jobModalOpen}
-        editingJob={editingJob}
-        onClose={() => {
-          setJobModalOpen(false);
-          setEditingJob(null);
-        }}
-      />
+      <Suspense fallback={null}>
+        {jobModalOpen && (
+          <JobModal
+            key={editingJob?.id || 'new-job'}
+            open={jobModalOpen}
+            editingJob={editingJob}
+            onClose={() => {
+              setJobModalOpen(false);
+              setEditingJob(null);
+            }}
+          />
+        )}
 
-      <StickyNoteModal
-        key={editingNote?.id || 'new-note'}
-        open={noteModalOpen}
-        editingNote={editingNote}
-        onClose={() => {
-          setNoteModalOpen(false);
-          setEditingNote(null);
-        }}
-      />
+        {noteModalOpen && (
+          <StickyNoteModal
+            key={editingNote?.id || 'new-note'}
+            open={noteModalOpen}
+            editingNote={editingNote}
+            onClose={() => {
+              setNoteModalOpen(false);
+              setEditingNote(null);
+            }}
+          />
+        )}
 
-      <ReminderModal
-        key={editingReminder?.id || reminderPrefill?.jobId || 'new-reminder'}
-        open={reminderModalOpen}
-        editingReminder={editingReminder}
-        prefill={reminderPrefill}
-        onClose={() => {
-          setReminderModalOpen(false);
-          setEditingReminder(null);
-          setReminderPrefill(null);
-        }}
-      />
+        {reminderModalOpen && (
+          <ReminderModal
+            key={editingReminder?.id || reminderPrefill?.jobId || 'new-reminder'}
+            open={reminderModalOpen}
+            editingReminder={editingReminder}
+            prefill={reminderPrefill}
+            onClose={() => {
+              setReminderModalOpen(false);
+              setEditingReminder(null);
+              setReminderPrefill(null);
+            }}
+          />
+        )}
 
-      {/* First-Time PWA Install Prompt */}
-      <InstallPromptModal
-        sessionDismissed={installSessionDismissed}
-        onSessionDismiss={() => setInstallSessionDismissed(true)}
-      />
+        {/* First-Time PWA Install Prompt */}
+        <InstallPromptModal
+          sessionDismissed={installSessionDismissed}
+          onSessionDismiss={() => setInstallSessionDismissed(true)}
+        />
+      </Suspense>
 
       <ToastContainer />
     </div>

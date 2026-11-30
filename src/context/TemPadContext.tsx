@@ -2132,6 +2132,19 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [updateReminder]
   );
 
+  const handleSWReminderAction = useCallback(
+    (action: 'snooze-15' | 'done', reminderId: string) => {
+      const target = workspaceRef.current.reminders.find((r) => r.id === reminderId);
+      if (!target) return;
+      if (action === 'snooze-15') {
+        void snoozeReminder(target, 15);
+      } else {
+        void completeReminder(target);
+      }
+    },
+    [snoozeReminder, completeReminder]
+  );
+
   const revokeDevice = useCallback(
     async (deviceId: string) => {
       if (!activeUid || !isValidDocId(deviceId)) return;
@@ -2430,7 +2443,9 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     reminders,
     preferences,
     Boolean(activeUser && (profile?.onboardingComplete || isLocalOfflineSession)),
-    handleAdvanceRecurring
+    activeUid,
+    handleAdvanceRecurring,
+    handleSWReminderAction
   );
 
   const needsOnboarding = Boolean(

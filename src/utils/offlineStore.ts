@@ -356,3 +356,96 @@ export async function clearCustomRingtoneAudio(): Promise<void> {
     // Ignore
   }
 }
+
+export interface SWSharedConfig {
+  activeUid: string;
+  notificationsEnabled: boolean;
+  quietHoursEnabled: boolean;
+  quietHoursStart: string;
+  quietHoursEnd: string;
+  firedTargets: Record<string, string>;
+  updatedAt: number;
+}
+
+export interface StoredPushCredential {
+  subscriptionId: string;
+  pushToken: string;
+  endpoint: string;
+  vapidPublicKey: string;
+  updatedAt: number;
+}
+
+const SW_CONFIG_KEY = '__tempad_sw_config__';
+const PUSH_CRED_KEY = 'tempad_push_credential_v1';
+
+export async function loadSWSharedConfig(): Promise<SWSharedConfig | null> {
+  try {
+    const db = await openDB();
+    const res = await new Promise<SWSharedConfig | null>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.get(SW_CONFIG_KEY);
+      req.onsuccess = () => resolve((req.result as SWSharedConfig | undefined) || null);
+      req.onerror = () => reject(req.error);
+    });
+    return res;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveSWSharedConfig(config: SWSharedConfig): Promise<void> {
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.put(config, SW_CONFIG_KEY);
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    // Ignore if IndexedDB unavailable
+  }
+}
+
+export function loadPushCredential(): StoredPushCredential | null {
+  try {
+    const raw = localStorage.getItem(PUSH_CRED_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredPushCredential>;
+    if (
+      parsed &&
+      typeof parsed.subscriptionId === 'string' &&
+      typeof parsed.pushToken === 'string' &&
+      typeof parsed.endpoint === 'string'
+    ) {
+      return {
+        subscriptionId: parsed.subscriptionId,
+        pushToken: parsed.pushToken,
+        endpoint: parsed.endpoint,
+        vapidPublicKey: typeof parsed.vapidPublicKey === 'string' ? parsed.vapidPublicKey : '',
+        updatedAt: Number(parsed.updatedAt) || Date.now(),
+      };
+    }
+  } catch {
+    // Ignore
+  }
+  return null;
+}
+
+export function savePushCredential(cred: StoredPushCredential): void {
+  try {
+    localStorage.setItem(PUSH_CRED_KEY, JSON.stringify(cred));
+  } catch {
+    // Ignore
+  }
+}
+
+export function clearPushCredential(): void {
+  try {
+    localStorage.removeItem(PUSH_CRED_KEY);
+  } catch {
+    // Ignore
+  }
+}

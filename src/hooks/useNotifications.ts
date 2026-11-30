@@ -8,9 +8,15 @@ import {
 } from '../types/tempad';
 import {
   clearCustomRingtoneAudio,
+  clearPushCredential,
   loadCustomRingtoneAudio,
+  loadPushCredential,
+  loadSWSharedConfig,
   saveCustomRingtoneAudio,
+  savePushCredential,
+  saveSWSharedConfig,
 } from '../utils/offlineStore';
+import { getDeviceInfo } from '../utils/formatters';
 
 export interface LocalNotificationSettings {
   notificationsEnabled: boolean;
@@ -22,6 +28,8 @@ export interface LocalNotificationSettings {
   vibrationEnabled: boolean;
   audioUnlocked: boolean;
 }
+
+export type BackgroundPushStatus = 'unsupported' | 'unsubscribed' | 'subscribed' | 'blocked';
 
 const LOCAL_NOTIF_KEY = 'tempad_local_notif_settings';
 const FIRED_MAP_KEY = 'tempad_fired_reminders_v1';
@@ -113,6 +121,18 @@ function saveFiredMap(map: Map<string, { target: string; firedAt: number }>) {
   }
 }
 
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const buffer = new ArrayBuffer(rawData.length);
+  const outputArray = new Uint8Array(buffer);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
 function isWithinQuietHours(prefs: UserPreferences): boolean {
   if (!prefs.quietHoursEnabled) return false;
   const now = new Date();
@@ -144,7 +164,6 @@ function playSynthBurst(ctx: AudioContext, pattern: RingtonePattern) {
   const now = ctx.currentTime;
 
   if (pattern === 'classic-ring') {
-    // Classic dual-tone phone ring cadence: two 0.45s rings separated by 0.25s
     const ringWindow = (offset: number) => {
       const osc1 = ctx.createOscillator();
       const osc2 = ctx.createOscillator();
@@ -215,7 +234,6 @@ function playSynthBurst(ctx: AudioContext, pattern: RingtonePattern) {
     return 1400;
   }
 
-  // gentle-chime
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
   osc.type = 'sine';
@@ -234,13 +252,26 @@ async function fireSystemNotification(
   title: string,
   body: string,
   tag: string,
+  reminderMeta?: {
+    reminderId: string;
+    jobId?: string;
+    triggerAt?: string;
+    repeatEnabled?: boolean;
+    repeatIntervalMinutes?: number;
+  },
   vibratePattern?: number[]
 ) {
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
 
+  const isRecurringDay = Boolean(
+    reminderMeta?.repeatEnabled &&
+      isDayBasedRecurrence(Number(reminderMeta?.repeatIntervalMinutes) || 0)
+  );
+
   const options: NotificationOptions & {
     renotify?: boolean;
     vibrate?: number[];
+    actions?: { action: string; title: string }[];
   } = {
     body,
     icon: '/pwa-192x192.png',
@@ -249,6 +280,25 @@ async function fireSystemNotification(
     renotify: true,
     requireInteraction: true,
     silent: false,
+    data: {
+      reminderId: reminderMeta?.reminderId || '',
+      jobId: reminderMeta?.jobId || '',
+      triggerAt: reminderMeta?.triggerAt || '',
+      repeatEnabled: Boolean(reminderMeta?.repeatEnabled),
+      repeatIntervalMinutes: Number(reminderMeta?.repeatIntervalMinutes) || 0,
+      url: reminderMeta?.reminderId
+        ? `/?reminder=${encodeURIComponent(reminderMeta.reminderId)}`
+        : '/',
+    },
+    ...(reminderMeta?.reminderId
+      ? {
+          actions: [
+            { action: 'snooze-15', title: 'Snooze 15m' },
+            { action: 'done', title: isRecurringDay ? 'Next / Dismiss' : 'Mark Done' },
+            { action: 'open', title: 'Open Alarm' },
+          ],
+        }
+      : {}),
     ...(vibratePattern ? { vibrate: vibratePattern } : {}),
   };
 
@@ -282,7 +332,9 @@ export function useReminderNotifications(
   reminders: Reminder[],
   preferences: UserPreferences,
   isAuthenticated: boolean,
-  onAdvanceRecurring?: (reminder: Reminder, nextTriggerAt: string, clearSnoozeOnly: boolean) => void
+  activeUid: string,
+  onAdvanceRecurring?: (reminder: Reminder, nextTriggerAt: string, clearSnoozeOnly: boolean) => void,
+  onSWReminderAction?: (action: 'snooze-15' | 'done', reminderId: string) => void
 ) {
   const [localSettings, setLocalSettings] = useState<LocalNotificationSettings>(loadLocalSettings);
   const [permission, setPermission] = useState<NotificationPermission>(
@@ -292,6 +344,21 @@ export function useReminderNotifications(
   const [isRinging, setIsRinging] = useState(false);
   const [isOverlayMinimized, setIsOverlayMinimized] = useState(false);
   const [customAudioUrl, setCustomAudioUrl] = useState<string | null>(null);
+  const [serviceWorkerReady, setServiceWorkerReady] = useState(false);
+  const [periodicSyncActive, setPeriodicSyncActive] = useState(false);
+  const [backgroundPushStatus, setBackgroundPushStatus] = useState<BackgroundPushStatus>(() => {
+    if (
+      typeof window === 'undefined' ||
+      !('serviceWorker' in navigator) ||
+      !('PushManager' in window)
+    ) {
+      return 'unsupported';
+    }
+    if (typeof Notification !== 'undefined' && Notification.permission === 'denied') {
+      return 'blocked';
+    }
+    return loadPushCredential() ? 'subscribed' : 'unsubscribed';
+  });
 
   const firedKeysRef = useRef<Map<string, { target: string; firedAt: number }>>(loadFiredMap());
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -301,6 +368,10 @@ export function useReminderNotifications(
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
   const onAdvanceRef = useRef(onAdvanceRecurring);
   onAdvanceRef.current = onAdvanceRecurring;
+  const onSWActionRef = useRef(onSWReminderAction);
+  onSWActionRef.current = onSWReminderAction;
+  const remindersRef = useRef(reminders);
+  remindersRef.current = reminders;
 
   const updateLocalSettings = useCallback((patch: Partial<LocalNotificationSettings>) => {
     setLocalSettings((prev) => {
@@ -314,7 +385,7 @@ export function useReminderNotifications(
     });
   }, []);
 
-  // Load any saved custom ringtone audio from IndexedDB
+  // Load custom ringtone from IndexedDB
   useEffect(() => {
     let mounted = true;
     loadCustomRingtoneAudio()
@@ -349,7 +420,6 @@ export function useReminderNotifications(
     return ok;
   }, [ensureAudioContext, localSettings.audioUnlocked, updateLocalSettings]);
 
-  // Automatically unlock WebAudio after first user interaction in the page
   useEffect(() => {
     const handleGesture = () => {
       void ensureAudioContext().then((ctx) => {
@@ -568,8 +638,265 @@ export function useReminderNotifications(
     if (typeof Notification === 'undefined') return 'denied' as NotificationPermission;
     const res = await Notification.requestPermission();
     setPermission(res);
+    if (res === 'denied') {
+      setBackgroundPushStatus('blocked');
+    }
     return res;
   }, [unlockAudio]);
+
+  // Register Periodic Background Sync if browser supports it
+  const registerPeriodicSyncIfSupported = useCallback(async (reg: ServiceWorkerRegistration) => {
+    try {
+      const regWithPeriodic = reg as ServiceWorkerRegistration & {
+        periodicSync?: {
+          register: (tag: string, options?: { minInterval?: number }) => Promise<void>;
+        };
+      };
+      if (regWithPeriodic.periodicSync) {
+        await regWithPeriodic.periodicSync.register('tempad-reminder-check', {
+          minInterval: 15 * 60 * 1000,
+        });
+        setPeriodicSyncActive(true);
+      }
+    } catch {
+      // Browser does not grant periodic-background-sync until installed as PWA
+    }
+  }, []);
+
+  // Sync active reminders to backend Web Push server
+  const syncRemindersToPushServer = useCallback(
+    async (credOverride?: { subscriptionId: string; pushToken: string } | null) => {
+      const cred = credOverride ?? loadPushCredential();
+      if (!cred || !navigator.onLine) return;
+
+      const payloadReminders = remindersRef.current
+        .filter((r) => !r.completed)
+        .slice(0, 500)
+        .map((r) => ({
+          id: r.id,
+          title: r.title,
+          body: r.jobName
+            ? `${r.jobName} — ${r.description || r.type}`
+            : r.description || r.type,
+          type: r.type,
+          jobId: r.jobId,
+          jobName: r.jobName,
+          triggerAt: r.triggerAt,
+          snoozedUntil: r.snoozedUntil,
+          repeatEnabled: r.repeatEnabled,
+          repeatIntervalMinutes: r.repeatIntervalMinutes,
+        }));
+
+      try {
+        const res = await fetch('/api/push/sync-reminders', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${cred.pushToken}`,
+          },
+          body: JSON.stringify({
+            subscriptionId: cred.subscriptionId,
+            reminders: payloadReminders,
+            notificationsEnabled: localSettings.notificationsEnabled,
+            quietHoursEnabled: preferences.quietHoursEnabled,
+            quietHoursStart: preferences.quietHoursStart,
+            quietHoursEnd: preferences.quietHoursEnd,
+            tzOffsetMinutes: new Date().getTimezoneOffset(),
+          }),
+        });
+
+        if (res.status === 401) {
+          // Ephemeral server VAPID keys rotated or server restarted; re-register silently
+          clearPushCredential();
+          setBackgroundPushStatus('unsubscribed');
+        }
+      } catch {
+        // Offline or network transient; will sync on reconnect
+      }
+    },
+    [
+      localSettings.notificationsEnabled,
+      preferences.quietHoursEnabled,
+      preferences.quietHoursStart,
+      preferences.quietHoursEnd,
+    ]
+  );
+
+  const enableBackgroundPush = useCallback(async (): Promise<{
+    ok: boolean;
+    error?: string;
+  }> => {
+    if (
+      typeof window === 'undefined' ||
+      !('serviceWorker' in navigator) ||
+      !('PushManager' in window)
+    ) {
+      setBackgroundPushStatus('unsupported');
+      return { ok: false, error: 'Background Push is not supported in this browser.' };
+    }
+
+    const perm =
+      permission === 'granted' ? 'granted' : await requestPermission();
+    if (perm !== 'granted') {
+      return {
+        ok: false,
+        error: 'Notification permission is required to enable background alerts.',
+      };
+    }
+
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      setServiceWorkerReady(true);
+      await registerPeriodicSyncIfSupported(reg);
+
+      const keyResp = await fetch('/api/push/vapid-public-key');
+      if (!keyResp.ok) {
+        return { ok: false, error: 'Background push service unavailable right now.' };
+      }
+      const { publicKey } = (await keyResp.json()) as { publicKey?: string };
+      if (!publicKey) {
+        return { ok: false, error: 'Missing server push key.' };
+      }
+
+      const appServerKey = urlBase64ToUint8Array(publicKey);
+      let sub = await reg.pushManager.getSubscription();
+      if (sub) {
+        const stored = loadPushCredential();
+        if (!stored || stored.vapidPublicKey !== publicKey) {
+          await sub.unsubscribe().catch(() => undefined);
+          sub = null;
+        }
+      }
+
+      if (!sub) {
+        sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: appServerKey,
+        });
+      }
+
+      const stored = loadPushCredential();
+      const device = getDeviceInfo();
+      const regResp = await fetch('/api/push/register', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(stored?.pushToken ? { Authorization: `Bearer ${stored.pushToken}` } : {}),
+        },
+        body: JSON.stringify({
+          subscription: sub.toJSON(),
+          deviceId: device.deviceId,
+        }),
+      });
+
+      if (!regResp.ok) {
+        return { ok: false, error: 'Failed to register device for background push.' };
+      }
+
+      const regData = (await regResp.json()) as {
+        subscriptionId: string;
+        pushToken: string;
+        vapidPublicKey: string;
+      };
+
+      const nextCred = {
+        subscriptionId: regData.subscriptionId,
+        pushToken: regData.pushToken,
+        endpoint: sub.endpoint,
+        vapidPublicKey: regData.vapidPublicKey,
+        updatedAt: Date.now(),
+      };
+      savePushCredential(nextCred);
+      setBackgroundPushStatus('subscribed');
+
+      await syncRemindersToPushServer(nextCred);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Could not enable background push on this browser.',
+      };
+    }
+  }, [
+    permission,
+    registerPeriodicSyncIfSupported,
+    requestPermission,
+    syncRemindersToPushServer,
+  ]);
+
+  const disableBackgroundPush = useCallback(async () => {
+    const stored = loadPushCredential();
+    if (stored) {
+      await fetch('/api/push/unregister', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${stored.pushToken}`,
+        },
+        body: JSON.stringify({ subscriptionId: stored.subscriptionId }),
+      }).catch(() => undefined);
+    }
+    try {
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.ready;
+        const sub = await reg.pushManager.getSubscription();
+        if (sub) await sub.unsubscribe();
+      }
+    } catch {
+      // ignore
+    }
+    clearPushCredential();
+    setBackgroundPushStatus('unsubscribed');
+  }, []);
+
+  const testBackgroundPush = useCallback(async (): Promise<{
+    ok: boolean;
+    error?: string;
+  }> => {
+    let cred = loadPushCredential();
+    if (!cred) {
+      const enabled = await enableBackgroundPush();
+      if (!enabled.ok) return enabled;
+      cred = loadPushCredential();
+    }
+    if (!cred) {
+      return { ok: false, error: 'No active background push subscription.' };
+    }
+
+    const res = await fetch('/api/push/test', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${cred.pushToken}`,
+      },
+      body: JSON.stringify({ subscriptionId: cred.subscriptionId }),
+    });
+
+    if (res.status === 401 || res.status === 502) {
+      // Re-subscribe cleanly and retry once
+      clearPushCredential();
+      const reEnabled = await enableBackgroundPush();
+      if (!reEnabled.ok) return reEnabled;
+      const fresh = loadPushCredential();
+      if (!fresh) return { ok: false, error: 'Could not refresh push registration.' };
+      const retry = await fetch('/api/push/test', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${fresh.pushToken}`,
+        },
+        body: JSON.stringify({ subscriptionId: fresh.subscriptionId }),
+      });
+      return retry.ok
+        ? { ok: true }
+        : { ok: false, error: 'Push service rejected test notification.' };
+    }
+
+    return res.ok ? { ok: true } : { ok: false, error: 'Failed to send test push.' };
+  }, [enableBackgroundPush]);
 
   const testDeviceNotification = useCallback(async () => {
     let currentPerm = permission;
@@ -588,6 +915,7 @@ export function useReminderNotifications(
         'TemPad Test Notification',
         'Notifications and ringtone alerts are active on this device.',
         'tempad-test-notification',
+        undefined,
         localSettings.vibrationEnabled ? [250, 120, 250] : undefined
       );
     }
@@ -620,6 +948,174 @@ export function useReminderNotifications(
     setIsOverlayMinimized(false);
     stopRinging();
   }, [stopRinging]);
+
+  // Monitor Service Worker readiness, register periodic sync, and listen for SW background messages
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+
+    let mounted = true;
+    navigator.serviceWorker.ready
+      .then((reg) => {
+        if (!mounted) return;
+        setServiceWorkerReady(true);
+        void registerPeriodicSyncIfSupported(reg);
+
+        // If user already granted notifications and isn't subscribed yet, try silently checking existing sub
+        if (Notification?.permission === 'granted' && 'PushManager' in window) {
+          void reg.pushManager.getSubscription().then((sub) => {
+            if (!mounted) return;
+            if (sub && loadPushCredential()) {
+              setBackgroundPushStatus('subscribed');
+            }
+          });
+        }
+      })
+      .catch(() => undefined);
+
+    const handleSWMessage = (event: MessageEvent) => {
+      const msg = event.data as Record<string, unknown> | null;
+      if (!msg || typeof msg !== 'object') return;
+
+      if (msg.type === 'SW_REMINDER_ACTION') {
+        const action = msg.action === 'snooze-15' ? 'snooze-15' : 'done';
+        const reminderId = typeof msg.reminderId === 'string' ? msg.reminderId : '';
+        if (reminderId && onSWActionRef.current) {
+          onSWActionRef.current(action, reminderId);
+        }
+        if (reminderId) {
+          dismissAlert(reminderId);
+        }
+      } else if (msg.type === 'SW_REMINDER_FOCUS') {
+        const reminderId = typeof msg.reminderId === 'string' ? msg.reminderId : '';
+        if (reminderId) {
+          const found = remindersRef.current.find((r) => r.id === reminderId);
+          if (found) {
+            setIsOverlayMinimized(false);
+            setActiveAlerts((prev) =>
+              prev.some((p) => p.id === found.id) ? prev : [found, ...prev].slice(0, 5)
+            );
+          }
+        }
+      } else if (msg.type === 'SW_REMINDER_FIRED' || msg.type === 'SW_PUSH_RECEIVED') {
+        const payload = (msg.reminder || msg.payload) as Record<string, unknown> | undefined;
+        const remId =
+          typeof payload?.id === 'string'
+            ? payload.id
+            : typeof payload?.reminderId === 'string'
+              ? payload.reminderId
+              : '';
+        if (remId) {
+          const found = remindersRef.current.find((r) => r.id === remId);
+          if (found && !found.completed) {
+            setIsOverlayMinimized(false);
+            setActiveAlerts((prev) =>
+              prev.some((p) => p.id === found.id) ? prev : [found, ...prev].slice(0, 5)
+            );
+            if (localSettings.notificationsEnabled && localSettings.soundEnabled) {
+              void startRinging();
+            }
+          }
+        }
+      }
+    };
+
+    navigator.serviceWorker.addEventListener('message', handleSWMessage);
+    return () => {
+      mounted = false;
+      navigator.serviceWorker.removeEventListener('message', handleSWMessage);
+    };
+  }, [
+    dismissAlert,
+    localSettings.notificationsEnabled,
+    localSettings.soundEnabled,
+    registerPeriodicSyncIfSupported,
+    startRinging,
+  ]);
+
+  // Keep SW shared IndexedDB config & SW timers & push backend in sync
+  useEffect(() => {
+    if (!isAuthenticated || !activeUid) return;
+
+    let cancelled = false;
+    void (async () => {
+      const existing = await loadSWSharedConfig();
+      if (cancelled) return;
+      const mergedFired: Record<string, string> = { ...(existing?.firedTargets || {}) };
+      firedKeysRef.current.forEach((v, k) => {
+        mergedFired[k] = v.target;
+      });
+      await saveSWSharedConfig({
+        activeUid,
+        notificationsEnabled: localSettings.notificationsEnabled,
+        quietHoursEnabled: preferences.quietHoursEnabled,
+        quietHoursStart: preferences.quietHoursStart,
+        quietHoursEnd: preferences.quietHoursEnd,
+        firedTargets: mergedFired,
+        updatedAt: Date.now(),
+      });
+
+      if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+        navigator.serviceWorker.controller.postMessage({
+          type: 'SCHEDULE_SW_TIMERS',
+          reminders: reminders.filter((r) => !r.completed),
+        });
+      }
+    })();
+
+    void syncRemindersToPushServer();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeUid,
+    isAuthenticated,
+    localSettings.notificationsEnabled,
+    preferences.quietHoursEnabled,
+    preferences.quietHoursStart,
+    preferences.quietHoursEnd,
+    reminders,
+    syncRemindersToPushServer,
+  ]);
+
+  // Re-sync push reminders automatically when browser regains connectivity
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const onOnline = () => {
+      void syncRemindersToPushServer();
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [isAuthenticated, syncRemindersToPushServer]);
+
+  // Open deep-linked reminder alert when launched from OS notification click (?reminder=...)
+  useEffect(() => {
+    if (!isAuthenticated || reminders.length === 0) return;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const remId = params.get('reminder');
+      if (remId) {
+        const target = reminders.find((r) => r.id === remId && !r.completed);
+        if (target) {
+          setIsOverlayMinimized(false);
+          setActiveAlerts((prev) =>
+            prev.some((p) => p.id === target.id) ? prev : [target, ...prev].slice(0, 5)
+          );
+        }
+        params.delete('reminder');
+        const nextUrl =
+          window.location.pathname +
+          (params.toString() ? `?${params.toString()}` : '') +
+          window.location.hash;
+        window.history.replaceState({}, '', nextUrl);
+      }
+    } catch {
+      // ignore
+    }
+  }, [isAuthenticated, reminders]);
+
+  // Core reminder checker driven by both Web Worker (unthrottled in background) & fallback interval
+  const checkRemindersRef = useRef<() => void>(() => undefined);
 
   useEffect(() => {
     if (!isAuthenticated) {
@@ -656,7 +1152,6 @@ export function useReminderNotifications(
             return [rem, ...prev].slice(0, 5);
           });
 
-          // Automatically schedule the next daily / weekly / N-day occurrence at exact same HH:mm
           if (onAdvanceRef.current) {
             if (isSnoozedTarget) {
               onAdvanceRef.current(rem, rem.triggerAt, true);
@@ -715,16 +1210,62 @@ export function useReminderNotifications(
         void fireSystemNotification(
           `TemPad Reminder: ${rem.title}`,
           notifBody,
-          `tempad-rem-${rem.id}-${targetStr}`,
+          `tempad-rem-${rem.id}`,
+          {
+            reminderId: rem.id,
+            jobId: rem.jobId,
+            triggerAt: rem.triggerAt,
+            repeatEnabled: rem.repeatEnabled,
+            repeatIntervalMinutes: rem.repeatIntervalMinutes,
+          },
           localSettings.vibrationEnabled ? [400, 200, 400] : undefined
         );
       });
     };
 
+    checkRemindersRef.current = checkReminders;
     checkReminders();
     const interval = window.setInterval(checkReminders, 10000);
     return () => window.clearInterval(interval);
   }, [reminders, preferences, localSettings, isAuthenticated, startRinging, stopRinging]);
+
+  // Dedicated background Web Worker to beat browser background-tab timer throttling
+  useEffect(() => {
+    if (!isAuthenticated || typeof Worker === 'undefined') return;
+
+    let worker: Worker | null = null;
+    try {
+      worker = new Worker(new URL('../workers/reminderWorker.ts', import.meta.url), {
+        type: 'module',
+      });
+      worker.onmessage = (event) => {
+        if (event.data?.type === 'TICK') {
+          checkRemindersRef.current();
+          if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+            navigator.serviceWorker.controller.postMessage({ type: 'CHECK_DUE_REMINDERS' });
+          }
+        }
+      };
+      worker.postMessage({ type: 'START', intervalMs: 5000 });
+    } catch {
+      // Fallback interval already active above
+    }
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        checkRemindersRef.current();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (worker) {
+        worker.postMessage({ type: 'STOP' });
+        worker.terminate();
+      }
+    };
+  }, [isAuthenticated]);
 
   // Remove completed reminders from activeAlerts
   useEffect(() => {
@@ -764,5 +1305,11 @@ export function useReminderNotifications(
     isOverlayMinimized,
     setIsOverlayMinimized,
     isSupported: typeof Notification !== 'undefined',
+    serviceWorkerReady,
+    periodicSyncActive,
+    backgroundPushStatus,
+    enableBackgroundPush,
+    disableBackgroundPush,
+    testBackgroundPush,
   };
 }

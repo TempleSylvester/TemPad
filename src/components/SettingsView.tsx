@@ -13,6 +13,7 @@ import {
   LogOut,
   Monitor,
   Moon,
+  Radio,
   RefreshCw,
   ShieldAlert,
   Smartphone,
@@ -481,6 +482,67 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
                 </option>
               ))}
             </select>
+          </div>
+        </div>
+
+        <div className="rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div className="space-y-0.5">
+            <p className="font-semibold text-[#18211B] dark:text-[#F2F5F2] flex items-center gap-1.5">
+              <Radio
+                className={`h-3.5 w-3.5 ${
+                  notifications.backgroundPushStatus === 'subscribed'
+                    ? 'text-[#299E49] dark:text-[#62E66B]'
+                    : 'text-[#65716A]'
+                }`}
+              />
+              Background Push Service ({notifications.backgroundPushStatus === 'subscribed' ? 'Active' : 'Off'})
+            </p>
+            <p className="text-[11px] text-[#65716A] dark:text-[#A5ADA7]">
+              Delivers real-time notifications when the app is closed, idle, or screen-locked (requires internet &amp; notification permission).
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {notifications.backgroundPushStatus === 'subscribed' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await notifications.testBackgroundPush();
+                    showToast(
+                      res.ok
+                        ? { type: 'success', title: 'Background push sent' }
+                        : { type: 'error', title: 'Background push failed', description: res.error }
+                    );
+                  }}
+                  className="rounded-lg border border-[#DCE3DE] dark:border-[#343B36] bg-white dark:bg-[#141715] px-3 py-1.5 text-xs font-medium cursor-pointer"
+                >
+                  Test Push
+                </button>
+                <button
+                  type="button"
+                  onClick={() => notifications.disableBackgroundPush()}
+                  className="rounded-lg border border-[#DCE3DE] dark:border-[#343B36] px-3 py-1.5 text-xs text-[#65716A] hover:text-red-500 cursor-pointer"
+                >
+                  Disable
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={notifications.backgroundPushStatus === 'unsupported'}
+                onClick={async () => {
+                  const res = await notifications.enableBackgroundPush();
+                  showToast(
+                    res.ok
+                      ? { type: 'success', title: 'Background Push enabled' }
+                      : { type: 'warning', title: 'Could not enable push', description: res.error }
+                  );
+                }}
+                className="rounded-lg bg-[#299E49] dark:bg-[#62E66B] px-3 py-1.5 text-xs font-semibold text-white dark:text-[#080B09] disabled:opacity-50 cursor-pointer"
+              >
+                Enable Background Push
+              </button>
+            )}
           </div>
         </div>
 

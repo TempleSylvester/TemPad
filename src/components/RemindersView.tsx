@@ -8,6 +8,7 @@ import {
   Layers,
   Music,
   Plus,
+  Radio,
   Repeat,
   Trash2,
   Upload,
@@ -697,6 +698,96 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
                 className="hidden"
               />
             </div>
+          </div>
+        </div>
+
+        {/* 4. Background Service & Closed-App Web Push Delivery */}
+        <div className="rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-[#18211B] dark:text-[#F2F5F2] flex items-center gap-1.5">
+                <Radio
+                  className={`h-3.5 w-3.5 ${
+                    notifications.backgroundPushStatus === 'subscribed'
+                      ? 'text-[#299E49] dark:text-[#62E66B]'
+                      : 'text-[#65716A]'
+                  }`}
+                />
+                Background Delivery Service
+              </span>
+              <span className="text-[11px] font-medium text-[#65716A] dark:text-[#A5ADA7]">
+                {notifications.serviceWorkerReady ? 'Service Worker Active' : 'Initializing Service Worker...'}
+                {notifications.periodicSyncActive ? ' · Periodic Sync Active' : ''}
+                {notifications.backgroundPushStatus === 'subscribed'
+                  ? ' · Closed-App Push Enabled'
+                  : ''}
+              </span>
+            </div>
+            <p className="text-[11px] text-[#65716A] dark:text-[#A5ADA7] leading-relaxed">
+              Runs in the browser background worker while idle or minimized, and uses Web Push when enabled to wake locked or closed devices with internet access. For mobile lock-screen alerts, install TemPad as an app and keep browser background activity &amp; notifications unrestricted in OS settings.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {notifications.backgroundPushStatus === 'subscribed' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await notifications.testBackgroundPush();
+                    showToast(
+                      res.ok
+                        ? {
+                            type: 'success',
+                            title: 'Background push sent',
+                            description: 'Delivered via system push service.',
+                          }
+                        : {
+                            type: 'error',
+                            title: 'Background push failed',
+                            description: res.error,
+                          }
+                    );
+                  }}
+                  className="rounded-lg border border-[#DCE3DE] dark:border-[#343B36] bg-white dark:bg-[#141715] px-3 py-1.5 text-[11px] font-medium hover:border-[#299E49] cursor-pointer"
+                >
+                  Test Push
+                </button>
+                <button
+                  type="button"
+                  onClick={() => notifications.disableBackgroundPush()}
+                  className="rounded-lg border border-[#DCE3DE] dark:border-[#343B36] px-3 py-1.5 text-[11px] text-[#65716A] hover:text-red-500 cursor-pointer"
+                >
+                  Turn Off
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                disabled={notifications.backgroundPushStatus === 'unsupported'}
+                onClick={async () => {
+                  const res = await notifications.enableBackgroundPush();
+                  showToast(
+                    res.ok
+                      ? {
+                          type: 'success',
+                          title: 'Background Push enabled',
+                          description: 'Alerts can now wake this device even when TemPad is closed.',
+                        }
+                      : {
+                          type: 'warning',
+                          title: 'Could not enable background push',
+                          description: res.error,
+                        }
+                  );
+                }}
+                className="rounded-lg bg-[#299E49] dark:bg-[#62E66B] px-3 py-1.5 text-[11px] font-semibold text-white dark:text-[#080B09] disabled:opacity-50 cursor-pointer"
+              >
+                {notifications.backgroundPushStatus === 'unsupported'
+                  ? 'Push Unsupported Here'
+                  : 'Enable Background Push'}
+              </button>
+            )}
           </div>
         </div>
       </div>

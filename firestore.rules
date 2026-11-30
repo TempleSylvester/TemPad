@@ -237,6 +237,39 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPushKeys(keys) {
+      return keys is map
+        && keys.keys().hasAll(['p256dh', 'auth'])
+        && keys.keys().hasOnly(['p256dh', 'auth'])
+        && keys.p256dh is string && keys.p256dh.size() >= 16 && keys.p256dh.size() <= 512
+        && keys.auth is string && keys.auth.size() >= 8 && keys.auth.size() <= 256;
+    }
+
+    function isValidPushSubscription(data, userId, subscriptionId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'deviceId', 'deviceName', 'platform',
+          'endpoint', 'keys', 'vapidPublicKey', 'enabled',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'deviceId', 'deviceName', 'platform',
+          'endpoint', 'keys', 'vapidPublicKey', 'enabled',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id == subscriptionId
+        && data.uid == userId
+        && data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128
+        && data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 120
+        && data.platform is string && data.platform.size() <= 60
+        && data.endpoint is string && data.endpoint.size() >= 10 && data.endpoint.size() <= 2048
+        && data.endpoint.matches('^https://.*')
+        && isValidPushKeys(data.keys)
+        && data.vapidPublicKey is string && data.vapidPublicKey.size() <= 256
+        && data.enabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ── User Root Profile ──────────────────────────────────────────────────────
     match /users/{userId} {
       allow get: if isOwner(userId);
@@ -422,6 +455,29 @@ service cloud.firestore {
             'deviceName', 'deviceType', 'browser', 'os', 'revoked', 'lastSyncAt', 'updatedAt'
           ]);
         allow delete: if isOwner(userId) && isValidId(deviceId);
+      }
+
+      // ── Push Notification Subscriptions ────────────────────────────────────
+      match /pushSubscriptions/{subscriptionId} {
+        allow get: if isOwner(userId) && isValidId(subscriptionId);
+        allow list: if isVerifiedUser() && request.auth.uid == userId && existing().uid == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(subscriptionId)
+          && isValidPushSubscription(incoming(), userId, subscriptionId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(subscriptionId)
+          && isValidPushSubscription(incoming(), userId, subscriptionId)
+          && incoming().id == existing().id
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'deviceId', 'deviceName', 'platform', 'endpoint', 'keys',
+            'vapidPublicKey', 'enabled', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(subscriptionId);
       }
     }
   }

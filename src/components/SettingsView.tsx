@@ -146,7 +146,7 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
         showToast({
           type: 'error',
           title: 'Invalid backup file',
-          description: 'Please select a valid TemPad JSON backup export.',
+          description: 'Please choose a valid TemPad backup file.',
         });
         return;
       }
@@ -154,7 +154,7 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
     } catch {
       showToast({
         type: 'error',
-        title: 'Could not read JSON file',
+        title: 'Could not read this backup file',
       });
     } finally {
       e.target.value = '';
@@ -485,65 +485,153 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
           </div>
         </div>
 
-        <div className="rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-          <div className="space-y-0.5">
-            <p className="font-semibold text-[#18211B] dark:text-[#F2F5F2] flex items-center gap-1.5">
-              <Radio
-                className={`h-3.5 w-3.5 ${
-                  notifications.backgroundPushStatus === 'subscribed'
-                    ? 'text-[#299E49] dark:text-[#62E66B]'
-                    : 'text-[#65716A]'
-                }`}
-              />
-              Background Push Service ({notifications.backgroundPushStatus === 'subscribed' ? 'Active' : 'Off'})
-            </p>
-            <p className="text-[11px] text-[#65716A] dark:text-[#A5ADA7]">
-              Delivers real-time notifications when the app is closed, idle, or screen-locked (requires internet &amp; notification permission).
-            </p>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {notifications.backgroundPushStatus === 'subscribed' ? (
-              <>
+        <div className="rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] p-3.5 space-y-3 text-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <p className="font-semibold text-[#18211B] dark:text-[#F2F5F2] flex items-center gap-1.5">
+                <Radio
+                  className={`h-3.5 w-3.5 ${
+                    notifications.backgroundPushStatus === 'subscribed'
+                      ? 'text-[#299E49] dark:text-[#62E66B]'
+                      : notifications.backgroundPushStatus === 'blocked'
+                        ? 'text-red-500'
+                        : 'text-[#65716A]'
+                  }`}
+                />
+                Background Push Service (
+                {notifications.backgroundPushStatus === 'subscribed'
+                  ? 'Active'
+                  : notifications.backgroundPushStatus === 'blocked'
+                    ? 'Blocked'
+                    : notifications.backgroundPushStatus === 'unsupported'
+                      ? 'Unsupported'
+                      : 'Off'}
+                )
+              </p>
+              <p className="text-[11px] text-[#65716A] dark:text-[#A5ADA7]">
+                Delivers real-time Web Push notifications when the app is closed, idle, or screen-locked (requires internet &amp; notification permission).
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {notifications.backgroundPushStatus === 'subscribed' ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={notifications.isRegisteringPush}
+                    onClick={async () => {
+                      const res = await notifications.testBackgroundPush();
+                      showToast(
+                        res.ok
+                          ? { type: 'success', title: 'Background push sent' }
+                          : { type: 'error', title: 'Background push failed', description: res.error }
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCE3DE] dark:border-[#343B36] bg-white dark:bg-[#141715] px-3 py-1.5 text-xs font-medium disabled:opacity-50 cursor-pointer"
+                  >
+                    {notifications.isRegisteringPush && (
+                      <RefreshCw className="h-3 w-3 animate-spin" />
+                    )}
+                    Test Push
+                  </button>
+                  <button
+                    type="button"
+                    disabled={notifications.isRegisteringPush}
+                    onClick={() => notifications.disableBackgroundPush()}
+                    className="rounded-lg border border-[#DCE3DE] dark:border-[#343B36] px-3 py-1.5 text-xs text-[#65716A] hover:text-red-500 disabled:opacity-50 cursor-pointer"
+                  >
+                    Disable
+                  </button>
+                </>
+              ) : (
                 <button
                   type="button"
+                  disabled={
+                    notifications.backgroundPushStatus === 'unsupported' ||
+                    notifications.isRegisteringPush
+                  }
                   onClick={async () => {
-                    const res = await notifications.testBackgroundPush();
+                    const res = await notifications.enableBackgroundPush();
                     showToast(
                       res.ok
-                        ? { type: 'success', title: 'Background push sent' }
-                        : { type: 'error', title: 'Background push failed', description: res.error }
+                        ? { type: 'success', title: 'Background Push enabled' }
+                        : { type: 'warning', title: 'Could not enable push', description: res.error }
                     );
                   }}
-                  className="rounded-lg border border-[#DCE3DE] dark:border-[#343B36] bg-white dark:bg-[#141715] px-3 py-1.5 text-xs font-medium cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#299E49] dark:bg-[#62E66B] px-3 py-1.5 text-xs font-semibold text-white dark:text-[#080B09] disabled:opacity-50 cursor-pointer"
                 >
-                  Test Push
+                  {notifications.isRegisteringPush && (
+                    <RefreshCw className="h-3 w-3 animate-spin" />
+                  )}
+                  {notifications.isRegisteringPush
+                    ? 'Enabling...'
+                    : notifications.backgroundPushStatus === 'blocked'
+                      ? 'Retry Permission'
+                      : 'Enable Background Push'}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => notifications.disableBackgroundPush()}
-                  className="rounded-lg border border-[#DCE3DE] dark:border-[#343B36] px-3 py-1.5 text-xs text-[#65716A] hover:text-red-500 cursor-pointer"
-                >
-                  Disable
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                disabled={notifications.backgroundPushStatus === 'unsupported'}
-                onClick={async () => {
-                  const res = await notifications.enableBackgroundPush();
-                  showToast(
-                    res.ok
-                      ? { type: 'success', title: 'Background Push enabled' }
-                      : { type: 'warning', title: 'Could not enable push', description: res.error }
-                  );
-                }}
-                className="rounded-lg bg-[#299E49] dark:bg-[#62E66B] px-3 py-1.5 text-xs font-semibold text-white dark:text-[#080B09] disabled:opacity-50 cursor-pointer"
-              >
-                Enable Background Push
-              </button>
-            )}
+              )}
+            </div>
           </div>
+
+          {notifications.isIOSInstallRequired && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300 flex items-start gap-2">
+              <Smartphone className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+              <span>
+                On iPhone or iPad, tap <strong>Share → Add to Home Screen</strong> first, then launch TemPad from your Home Screen to enable Web Push alerts.
+              </span>
+            </div>
+          )}
+
+          {notifications.backgroundPushStatus === 'blocked' && (
+            <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-[11px] text-red-600 dark:text-red-300 flex items-start gap-2">
+              <ShieldAlert className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+              <span>
+                Notifications are currently blocked for this site. Open your browser&apos;s site permissions (lock/tune icon in the address bar) and allow Notifications, then click Retry Permission.
+              </span>
+            </div>
+          )}
+
+          {notifications.pushError && notifications.backgroundPushStatus !== 'blocked' && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300">
+              {notifications.pushError}
+            </div>
+          )}
+
+          {notifications.registeredSubscriptions.length > 0 && (
+            <div className="pt-2 border-t border-[#DCE3DE] dark:border-[#343B36] space-y-1.5">
+              <p className="text-[11px] font-semibold text-[#65716A] dark:text-[#A5ADA7]">
+                Registered Push Devices ({notifications.registeredSubscriptions.length})
+              </p>
+              <div className="space-y-1.5">
+                {notifications.registeredSubscriptions.map((sub) => (
+                  <div
+                    key={sub.id}
+                    className="flex items-center justify-between gap-2 rounded-lg bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] px-2.5 py-1.5"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Laptop className="h-3.5 w-3.5 text-[#299E49] dark:text-[#62E66B] shrink-0" />
+                      <div className="min-w-0">
+                        <p className="font-medium text-[11px] text-[#18211B] dark:text-[#F2F5F2] truncate">
+                          {sub.deviceName}
+                        </p>
+                        <p className="text-[10px] text-[#65716A] dark:text-[#A5ADA7]">
+                          {sub.platform} · Updated {new Date(sub.updatedAtMs).toLocaleDateString()}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => notifications.removeRegisteredSubscription(sub.id)}
+                      className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[#65716A] hover:text-red-500 cursor-pointer shrink-0"
+                      title="Remove push subscription"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] p-3.5 space-y-2.5 text-xs">
@@ -660,24 +748,6 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
               <option value="priority">Priority</option>
               <option value="client">Client Name</option>
               <option value="updated">Last Updated</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-[#65716A] dark:text-[#A5ADA7] mb-1">
-              Backup Reminder Interval
-            </label>
-            <select
-              value={preferences.backupReminderDays}
-              onChange={(e) =>
-                updatePreferences({ backupReminderDays: Number(e.target.value) })
-              }
-              className="w-full rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-3 py-2"
-            >
-              <option value={0}>Off</option>
-              <option value={7}>Every 7 days</option>
-              <option value={14}>Every 14 days</option>
-              <option value={30}>Every 30 days</option>
             </select>
           </div>
         </div>
@@ -810,16 +880,21 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
         )}
       </section>
 
-      {/* 6. Data Management, Backup & Restore */}
+      {/* 6. Backup & Restore */}
       <section className="rounded-2xl bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] p-5 space-y-4">
-        <h2 className="font-display text-base font-bold text-[#18211B] dark:text-[#F2F5F2] flex items-center gap-2">
-          <Laptop className="h-4 w-4 text-[#299E49] dark:text-[#62E66B]" />
-          Data Management &amp; Backup
-        </h2>
+        <div className="space-y-1">
+          <h2 className="font-display text-base font-bold text-[#18211B] dark:text-[#F2F5F2] flex items-center gap-2">
+            <Laptop className="h-4 w-4 text-[#299E49] dark:text-[#62E66B]" />
+            Backup &amp; Restore
+          </h2>
+          <p className="text-xs text-[#65716A] dark:text-[#A5ADA7]">
+            Save a backup copy of your jobs, tasks, notes, and reminders to your device so you can keep it safe or restore your work anytime.
+          </p>
+        </div>
 
         {preferences.lastBackupAt && (
           <p className="text-xs text-[#65716A] dark:text-[#A5ADA7]">
-            Last backup exported:{' '}
+            Last backup saved:{' '}
             <span className="font-mono-num">
               {formatDateTimeValue(
                 preferences.lastBackupAt,
@@ -837,7 +912,7 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
             className="inline-flex items-center gap-2 rounded-xl bg-[#299E49] dark:bg-[#62E66B] px-4 py-2 text-xs font-semibold text-white dark:text-[#080B09] cursor-pointer"
           >
             <HardDriveDownload className="h-4 w-4" />
-            Export JSON Backup
+            Save Backup Copy
           </button>
 
           <button
@@ -846,7 +921,7 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
             className="inline-flex items-center gap-2 rounded-xl border border-[#DCE3DE] dark:border-[#343B36] px-4 py-2 text-xs font-medium text-[#18211B] dark:text-[#F2F5F2] hover:bg-[#F6F8F6] dark:hover:bg-[#1B201D] cursor-pointer"
           >
             <HardDriveUpload className="h-4 w-4" />
-            Import / Restore Backup
+            Restore from Backup
           </button>
           <input
             ref={fileInputRef}
@@ -862,7 +937,7 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
             className="inline-flex items-center gap-2 rounded-xl border border-[#DCE3DE] dark:border-[#343B36] px-4 py-2 text-xs font-medium text-[#65716A] dark:text-[#A5ADA7] hover:text-[#18211B] dark:hover:text-[#F2F5F2] cursor-pointer"
           >
             <RefreshCw className="h-4 w-4" />
-            Clear Local Cache
+            Clear Device Cache
           </button>
         </div>
 
@@ -870,10 +945,10 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
           <div className="text-xs">
             <p className="font-semibold text-red-500 flex items-center gap-1.5">
               <ShieldAlert className="h-4 w-4" />
-              Danger Zone
+              Delete Account
             </p>
             <p className="text-[#65716A] dark:text-[#A5ADA7] mt-0.5">
-              Permanently erase all jobs, tasks, notes, reminders, and profile records from TemPad.
+              Permanently remove all your jobs, tasks, notes, reminders, and profile details from TemPad.
             </p>
           </div>
           <button
@@ -892,10 +967,10 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
           <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] p-6 shadow-xl space-y-4">
             <h3 className="font-display text-base font-bold text-[#18211B] dark:text-[#F2F5F2]">
-              Choose Restore Strategy
+              How Would You Like to Restore?
             </h3>
             <p className="text-xs text-[#65716A] dark:text-[#A5ADA7] leading-relaxed">
-              Would you like to merge this backup into your existing records, or replace your current workspace data?
+              Do you want to add this backup to what you already have, or replace all your current work?
             </p>
             <div className="flex flex-col sm:flex-row gap-2">
               <button
@@ -907,7 +982,7 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
                 }}
                 className="flex-1 rounded-xl bg-[#299E49] dark:bg-[#62E66B] px-4 py-2.5 text-xs font-semibold text-white dark:text-[#080B09] cursor-pointer"
               >
-                Merge Safely
+                Add to Current Work
               </button>
               <button
                 type="button"
@@ -918,7 +993,7 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
                 }}
                 className="flex-1 rounded-xl bg-red-600 px-4 py-2.5 text-xs font-semibold text-white cursor-pointer"
               >
-                Replace Existing
+                Replace Everything
               </button>
               <button
                 type="button"
@@ -934,8 +1009,8 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
 
       <ConfirmDialog
         open={confirmClearCache}
-        title="Clear Local Cache?"
-        description="This clears local offline browser caches and local UI preferences on this device. Your cloud data in Firestore stays safe."
+        title="Clear Device Cache?"
+        description="This removes temporary offline files on this device. Your saved account work stays safe online."
         confirmLabel="Clear Cache"
         onCancel={() => setConfirmClearCache(false)}
         onConfirm={() => {
@@ -947,7 +1022,7 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
       <ConfirmDialog
         open={confirmDeleteAccount}
         title="Delete All TemPad Data?"
-        description="This will permanently delete your profile, jobs, checklists, notes, tasks, reminders, and activity from Cloud Firestore. Export a backup first if you want a copy."
+        description="This will permanently delete your profile, jobs, checklists, notes, tasks, reminders, and activity. Save a backup copy first if you want to keep a copy."
         confirmLabel="Delete Everything"
         destructive
         onCancel={() => setConfirmDeleteAccount(false)}

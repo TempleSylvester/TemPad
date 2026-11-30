@@ -103,7 +103,6 @@ const WorkspaceShell: React.FC = () => {
     selectedJobId,
     setSelectedJobId,
     jobs,
-    exportBackupJSON,
   } = useTemPad();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -126,7 +125,6 @@ const WorkspaceShell: React.FC = () => {
   } | null>(null);
 
   const [installSessionDismissed, setInstallSessionDismissed] = useState(false);
-  const [backupBannerDismissed, setBackupBannerDismissed] = useState(false);
 
   useSEO({
     isAuthenticated: Boolean(user),
@@ -167,14 +165,6 @@ const WorkspaceShell: React.FC = () => {
   }
 
   const selectedJob = selectedJobId ? jobs.find((j) => j.id === selectedJobId) || null : null;
-
-  // Check optional backup reminder
-  const showBackupReminder = (() => {
-    if (backupBannerDismissed || !preferences.backupReminderDays || jobs.length === 0) return false;
-    if (!preferences.lastBackupAt) return jobs.length >= 3;
-    const daysSince = (Date.now() - Date.parse(preferences.lastBackupAt)) / (1000 * 60 * 60 * 24);
-    return daysSince >= preferences.backupReminderDays;
-  })();
 
   const openNewJob = () => {
     setEditingJob(null);
@@ -419,30 +409,6 @@ const WorkspaceShell: React.FC = () => {
         <main className="flex-1 overflow-y-auto px-4 py-5 sm:px-7 sm:py-6 pb-24 md:pb-10">
           <div className="max-w-5xl mx-auto">
             <ActiveReminderBanner />
-
-            {showBackupReminder && (
-              <div className="mb-4 rounded-2xl bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-                <p className="text-[#65716A] dark:text-[#A5ADA7]">
-                  Friendly backup reminder: export a JSON snapshot of your TemPad workspace to keep an offline copy.
-                </p>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={exportBackupJSON}
-                    className="rounded-lg bg-[#299E49] dark:bg-[#62E66B] px-3 py-1.5 font-semibold text-white dark:text-[#080B09] cursor-pointer"
-                  >
-                    Export Backup
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setBackupBannerDismissed(true)}
-                    className="text-[#929D95] hover:text-[#18211B] dark:hover:text-[#F2F5F2] px-2 py-1"
-                  >
-                    Later
-                  </button>
-                </div>
-              </div>
-            )}
 
             <Suspense fallback={<ViewLoadingFallback />}>{renderMainContent()}</Suspense>
           </div>

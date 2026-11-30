@@ -16,4 +16,6 @@ export const DIRTY_DOZEN_TESTS = [
   { name: '10. Unbounded String Exhaustion', path: 'users/userA/jobs/job1', op: 'create', actor: 'userA', payload: { clientName: 'x'.repeat(2000) }, expected: 'PERMISSION_DENIED' },
   { name: '11. Invalid Enum Injection', path: 'users/userA/jobs/job1', op: 'update', actor: 'userA', payload: { priority: 'SUPER_CRITICAL' }, expected: 'PERMISSION_DENIED' },
   { name: '12. Invalid Array Element Type', path: 'users/userA/jobs/job1', op: 'update', actor: 'userA', payload: { checklist: ['not_a_map'] }, expected: 'PERMISSION_DENIED' },
+  { name: '13. Cross-User Push Subscription Read', path: 'users/userA/pushSubscriptions/sub1', op: 'get', actor: 'userB', expected: 'PERMISSION_DENIED' },
+  { name: '14. Non-HTTPS Push Endpoint Injection', path: 'users/userA/pushSubscriptions/sub1', op: 'create', actor: 'userA', payload: { endpoint: 'http://127.0.0.1/hook' }, expected: 'PERMISSION_DENIED' },
 ];

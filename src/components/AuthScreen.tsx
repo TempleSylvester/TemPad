@@ -288,7 +288,7 @@ export const AuthScreen: React.FC = () => {
               {
                 step: '03',
                 title: 'Sync & Back Up Everywhere',
-                text: 'Switch seamlessly between desktop and phone with Cloud Firestore sync and one-click JSON backup exports.',
+                text: 'Switch easily between your computer and phone with automatic cloud sync and one-click backup downloads.',
               },
             ].map((w) => (
               <li

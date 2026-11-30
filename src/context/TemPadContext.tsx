@@ -2200,7 +2200,11 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     URL.revokeObjectURL(url);
 
     await updatePreferences({ lastBackupAt: new Date().toISOString() });
-    showToast({ type: 'success', title: 'Backup exported', description: 'Saved JSON backup file.' });
+    showToast({
+      type: 'success',
+      title: 'Backup saved',
+      description: 'Your backup copy has been downloaded to your device.',
+    });
   }, [activeUid, profile, preferences, jobs, tasks, notes, reminders, updatePreferences, showToast]);
 
   const importBackupJSON = useCallback(
@@ -2411,7 +2415,16 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return;
     }
     const uid = firebaseUser.uid;
-    const subcollections = ['jobs', 'tasks', 'notes', 'reminders', 'activity', 'devices', 'preferences'] as const;
+    const subcollections = [
+      'jobs',
+      'tasks',
+      'notes',
+      'reminders',
+      'activity',
+      'devices',
+      'preferences',
+      'pushSubscriptions',
+    ] as const;
     try {
       for (const sub of subcollections) {
         const snap = await getDocs(
@@ -2439,13 +2452,22 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, [activeUid, isLocalOfflineSession, firebaseUser, showToast]);
 
+  const handleNavigateFromNotification = useCallback(
+    (view: AppView, jobId?: string | null) => {
+      setActiveView(view);
+      setSelectedJobId(view === 'jobs' && jobId ? jobId : null);
+    },
+    []
+  );
+
   const notifications = useReminderNotifications(
     reminders,
     preferences,
     Boolean(activeUser && (profile?.onboardingComplete || isLocalOfflineSession)),
     activeUid,
     handleAdvanceRecurring,
-    handleSWReminderAction
+    handleSWReminderAction,
+    handleNavigateFromNotification
   );
 
   const needsOnboarding = Boolean(

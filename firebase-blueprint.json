@@ -183,6 +183,29 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "uid", "deviceName", "deviceType", "browser", "os", "revoked", "lastSyncAt", "createdAt", "updatedAt"]
+    },
+    "PushSubscription": {
+      "title": "PushSubscription",
+      "description": "Web Push notification subscription stored for an authenticated user's device.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "deviceName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "platform": { "type": "string", "maxLength": 60 },
+        "endpoint": { "type": "string", "minLength": 10, "maxLength": 2048, "pattern": "^https://.*" },
+        "keys": { "type": "object" },
+        "vapidPublicKey": { "type": "string", "maxLength": 256 },
+        "enabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "uid", "deviceId", "deviceName", "platform",
+        "endpoint", "keys", "vapidPublicKey", "enabled",
+        "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -217,6 +240,10 @@
     "/users/{userId}/devices/{deviceId}": {
       "schema": { "$ref": "#/entities/ConnectedDevice" },
       "description": "Signed-in device session records owned by the user."
+    },
+    "/users/{userId}/pushSubscriptions/{subscriptionId}": {
+      "schema": { "$ref": "#/entities/PushSubscription" },
+      "description": "Web Push subscriptions for background notifications owned by the user."
     }
   }
 }

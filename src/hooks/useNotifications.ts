@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { collection, deleteDoc, doc, onSnapshot, query, where } from 'firebase/firestore';
+import { auth, db } from '../firebase/config';
 import {
+  DEFAULT_NAV_ORDER,
   computeNextRecurrenceIso,
   isDayBasedRecurrence,
+  type AppView,
   type Reminder,
   type RingtonePattern,
   type UserPreferences,
 } from '../types/tempad';
 import {
+  LOCAL_OFFLINE_UID,
   clearCustomRingtoneAudio,
   clearPushCredential,
   loadCustomRingtoneAudio,
@@ -17,6 +22,15 @@ import {
   saveSWSharedConfig,
 } from '../utils/offlineStore';
 import { getDeviceInfo } from '../utils/formatters';
+
+export interface PushSubscriptionDoc {
+  id: string;
+  deviceId: string;
+  deviceName: string;
+  platform: string;
+  enabled: boolean;
+  updatedAtMs: number;
+}
 
 export interface LocalNotificationSettings {
   notificationsEnabled: boolean;
@@ -131,6 +145,40 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
     outputArray[i] = rawData.charCodeAt(i);
   }
   return outputArray;
+}
+
+function uint8ArraysEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function isIOSNonStandalone(): boolean {
+  if (typeof window === 'undefined') return false;
+  const ua = window.navigator.userAgent.toLowerCase();
+  const isIOS = /iphone|ipad|ipod/.test(ua);
+  const isStandalone =
+    window.matchMedia?.('(display-mode: standalone)').matches ||
+    (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+  return isIOS && !isStandalone;
+}
+
+async function getFirebaseIdTokenSafe(): Promise<string> {
+  try {
+    const current = auth.currentUser;
+    if (!current || !current.emailVerified) return '';
+    return await current.getIdToken();
+  } catch {
+    return '';
+  }
+}
+
+const VALID_NAV_VIEWS = new Set<string>([...DEFAULT_NAV_ORDER, 'settings', 'devices', 'help']);
+function toValidNavView(raw: unknown): AppView | null {
+  if (typeof raw !== 'string') return null;
+  return VALID_NAV_VIEWS.has(raw) ? (raw as AppView) : null;
 }
 
 function isWithinQuietHours(prefs: UserPreferences): boolean {
@@ -283,11 +331,14 @@ async function fireSystemNotification(
     data: {
       reminderId: reminderMeta?.reminderId || '',
       jobId: reminderMeta?.jobId || '',
+      view: reminderMeta?.jobId ? 'jobs' : 'reminders',
       triggerAt: reminderMeta?.triggerAt || '',
       repeatEnabled: Boolean(reminderMeta?.repeatEnabled),
       repeatIntervalMinutes: Number(reminderMeta?.repeatIntervalMinutes) || 0,
       url: reminderMeta?.reminderId
-        ? `/?reminder=${encodeURIComponent(reminderMeta.reminderId)}`
+        ? `/?view=reminders&reminder=${encodeURIComponent(reminderMeta.reminderId)}${
+            reminderMeta.jobId ? `&jobId=${encodeURIComponent(reminderMeta.jobId)}` : ''
+          }`
         : '/',
     },
     ...(reminderMeta?.reminderId
@@ -334,7 +385,8 @@ export function useReminderNotifications(
   isAuthenticated: boolean,
   activeUid: string,
   onAdvanceRecurring?: (reminder: Reminder, nextTriggerAt: string, clearSnoozeOnly: boolean) => void,
-  onSWReminderAction?: (action: 'snooze-15' | 'done', reminderId: string) => void
+  onSWReminderAction?: (action: 'snooze-15' | 'done', reminderId: string) => void,
+  onNavigateFromNotification?: (view: AppView, jobId?: string | null) => void
 ) {
   const [localSettings, setLocalSettings] = useState<LocalNotificationSettings>(loadLocalSettings);
   const [permission, setPermission] = useState<NotificationPermission>(
@@ -346,6 +398,9 @@ export function useReminderNotifications(
   const [customAudioUrl, setCustomAudioUrl] = useState<string | null>(null);
   const [serviceWorkerReady, setServiceWorkerReady] = useState(false);
   const [periodicSyncActive, setPeriodicSyncActive] = useState(false);
+  const [isRegisteringPush, setIsRegisteringPush] = useState(false);
+  const [pushError, setPushError] = useState<string | null>(null);
+  const [registeredSubscriptions, setRegisteredSubscriptions] = useState<PushSubscriptionDoc[]>([]);
   const [backgroundPushStatus, setBackgroundPushStatus] = useState<BackgroundPushStatus>(() => {
     if (
       typeof window === 'undefined' ||
@@ -370,6 +425,8 @@ export function useReminderNotifications(
   onAdvanceRef.current = onAdvanceRecurring;
   const onSWActionRef = useRef(onSWReminderAction);
   onSWActionRef.current = onSWReminderAction;
+  const onNavigateRef = useRef(onNavigateFromNotification);
+  onNavigateRef.current = onNavigateFromNotification;
   const remindersRef = useRef(reminders);
   remindersRef.current = reminders;
 
@@ -726,43 +783,65 @@ export function useReminderNotifications(
     ok: boolean;
     error?: string;
   }> => {
+    setPushError(null);
+    if (isIOSNonStandalone() && (typeof window === 'undefined' || !('PushManager' in window))) {
+      const msg =
+        'On iPhone/iPad, tap Share -> Add to Home Screen first, then open TemPad from your Home Screen to enable background push notifications.';
+      setBackgroundPushStatus('unsupported');
+      setPushError(msg);
+      return { ok: false, error: msg };
+    }
     if (
       typeof window === 'undefined' ||
       !('serviceWorker' in navigator) ||
       !('PushManager' in window)
     ) {
+      const msg = 'Background Push is not supported in this browser.';
       setBackgroundPushStatus('unsupported');
-      return { ok: false, error: 'Background Push is not supported in this browser.' };
+      setPushError(msg);
+      return { ok: false, error: msg };
     }
 
     const perm =
       permission === 'granted' ? 'granted' : await requestPermission();
     if (perm !== 'granted') {
-      return {
-        ok: false,
-        error: 'Notification permission is required to enable background alerts.',
-      };
+      const msg =
+        perm === 'denied'
+          ? 'Notifications are blocked. Allow notifications in your browser site settings and try again.'
+          : 'Notification permission is required to enable background alerts.';
+      setPushError(msg);
+      return { ok: false, error: msg };
     }
 
+    setIsRegisteringPush(true);
     try {
       const reg = await navigator.serviceWorker.ready;
       setServiceWorkerReady(true);
       await registerPeriodicSyncIfSupported(reg);
 
-      const keyResp = await fetch('/api/push/vapid-public-key');
+      const keyResp = await fetch('/api/push/vapid-public-key', { cache: 'no-store' });
       if (!keyResp.ok) {
-        return { ok: false, error: 'Background push service unavailable right now.' };
+        const errJson = (await keyResp.json().catch(() => ({}))) as { error?: string };
+        const msg = errJson.error || 'Background push service unavailable right now.';
+        setPushError(msg);
+        return { ok: false, error: msg };
       }
       const { publicKey } = (await keyResp.json()) as { publicKey?: string };
       if (!publicKey) {
-        return { ok: false, error: 'Missing server push key.' };
+        const msg = 'Missing server VAPID public key.';
+        setPushError(msg);
+        return { ok: false, error: msg };
       }
 
       const appServerKey = urlBase64ToUint8Array(publicKey);
       let sub = await reg.pushManager.getSubscription();
       if (sub) {
         const stored = loadPushCredential();
-        if (!stored || stored.vapidPublicKey !== publicKey) {
+        const rawExistingKey = sub.options?.applicationServerKey;
+        const keyBytesMatch = rawExistingKey
+          ? uint8ArraysEqual(new Uint8Array(rawExistingKey), appServerKey)
+          : stored?.vapidPublicKey === publicKey;
+        if (!keyBytesMatch) {
           await sub.unsubscribe().catch(() => undefined);
           sub = null;
         }
@@ -777,20 +856,27 @@ export function useReminderNotifications(
 
       const stored = loadPushCredential();
       const device = getDeviceInfo();
+      const firebaseToken = await getFirebaseIdTokenSafe();
       const regResp = await fetch('/api/push/register', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(stored?.pushToken ? { Authorization: `Bearer ${stored.pushToken}` } : {}),
+          ...(firebaseToken ? { 'X-Firebase-Token': firebaseToken } : {}),
         },
         body: JSON.stringify({
           subscription: sub.toJSON(),
           deviceId: device.deviceId,
+          deviceName: `${device.browser} on ${device.os}`,
+          platform: device.os,
         }),
       });
 
       if (!regResp.ok) {
-        return { ok: false, error: 'Failed to register device for background push.' };
+        const errJson = (await regResp.json().catch(() => ({}))) as { error?: string };
+        const msg = errJson.error || 'Failed to register device for background push.';
+        setPushError(msg);
+        return { ok: false, error: msg };
       }
 
       const regData = (await regResp.json()) as {
@@ -812,13 +898,14 @@ export function useReminderNotifications(
       await syncRemindersToPushServer(nextCred);
       return { ok: true };
     } catch (err) {
-      return {
-        ok: false,
-        error:
-          err instanceof Error
-            ? err.message
-            : 'Could not enable background push on this browser.',
-      };
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Could not enable background push on this browser.';
+      setPushError(msg);
+      return { ok: false, error: msg };
+    } finally {
+      setIsRegisteringPush(false);
     }
   }, [
     permission,
@@ -828,13 +915,16 @@ export function useReminderNotifications(
   ]);
 
   const disableBackgroundPush = useCallback(async () => {
+    setPushError(null);
     const stored = loadPushCredential();
+    const firebaseToken = await getFirebaseIdTokenSafe();
     if (stored) {
       await fetch('/api/push/unregister', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${stored.pushToken}`,
+          ...(firebaseToken ? { 'X-Firebase-Token': firebaseToken } : {}),
         },
         body: JSON.stringify({ subscriptionId: stored.subscriptionId }),
       }).catch(() => undefined);
@@ -849,13 +939,36 @@ export function useReminderNotifications(
       // ignore
     }
     clearPushCredential();
-    setBackgroundPushStatus('unsubscribed');
+    setBackgroundPushStatus(
+      typeof Notification !== 'undefined' && Notification.permission === 'denied'
+        ? 'blocked'
+        : 'unsubscribed'
+    );
   }, []);
+
+  const removeRegisteredSubscription = useCallback(
+    async (subId: string): Promise<void> => {
+      if (!subId) return;
+      const stored = loadPushCredential();
+      if (stored && stored.subscriptionId === subId) {
+        await disableBackgroundPush();
+        return;
+      }
+      if (!activeUid || activeUid === LOCAL_OFFLINE_UID || !auth.currentUser) return;
+      try {
+        await deleteDoc(doc(db, 'users', activeUid, 'pushSubscriptions', subId));
+      } catch {
+        // ignore if offline or already deleted
+      }
+    },
+    [activeUid, disableBackgroundPush]
+  );
 
   const testBackgroundPush = useCallback(async (): Promise<{
     ok: boolean;
     error?: string;
   }> => {
+    setPushError(null);
     let cred = loadPushCredential();
     if (!cred) {
       const enabled = await enableBackgroundPush();
@@ -866,11 +979,13 @@ export function useReminderNotifications(
       return { ok: false, error: 'No active background push subscription.' };
     }
 
+    const firebaseToken = await getFirebaseIdTokenSafe();
     const res = await fetch('/api/push/test', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${cred.pushToken}`,
+        ...(firebaseToken ? { 'X-Firebase-Token': firebaseToken } : {}),
       },
       body: JSON.stringify({ subscriptionId: cred.subscriptionId }),
     });
@@ -882,20 +997,32 @@ export function useReminderNotifications(
       if (!reEnabled.ok) return reEnabled;
       const fresh = loadPushCredential();
       if (!fresh) return { ok: false, error: 'Could not refresh push registration.' };
+      const freshFbToken = await getFirebaseIdTokenSafe();
       const retry = await fetch('/api/push/test', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${fresh.pushToken}`,
+          ...(freshFbToken ? { 'X-Firebase-Token': freshFbToken } : {}),
         },
         body: JSON.stringify({ subscriptionId: fresh.subscriptionId }),
       });
-      return retry.ok
-        ? { ok: true }
-        : { ok: false, error: 'Push service rejected test notification.' };
+      if (!retry.ok) {
+        const errJson = (await retry.json().catch(() => ({}))) as { error?: string };
+        const msg = errJson.error || 'Push service rejected test notification.';
+        setPushError(msg);
+        return { ok: false, error: msg };
+      }
+      return { ok: true };
     }
 
-    return res.ok ? { ok: true } : { ok: false, error: 'Failed to send test push.' };
+    if (!res.ok) {
+      const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+      const msg = errJson.error || 'Failed to send test push.';
+      setPushError(msg);
+      return { ok: false, error: msg };
+    }
+    return { ok: true };
   }, [enableBackgroundPush]);
 
   const testDeviceNotification = useCallback(async () => {
@@ -949,6 +1076,85 @@ export function useReminderNotifications(
     stopRinging();
   }, [stopRinging]);
 
+  // Track browser notification permission changes dynamically
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('permissions' in navigator)) return;
+    let statusObj: PermissionStatus | null = null;
+    let active = true;
+
+    const handleChange = () => {
+      if (!active || typeof Notification === 'undefined') return;
+      const current = Notification.permission;
+      setPermission(current);
+      if (current === 'denied') {
+        setBackgroundPushStatus('blocked');
+      } else if (current === 'granted') {
+        setBackgroundPushStatus((prev) =>
+          prev === 'blocked' ? (loadPushCredential() ? 'subscribed' : 'unsubscribed') : prev
+        );
+      }
+    };
+
+    navigator.permissions
+      .query({ name: 'notifications' as PermissionName })
+      .then((status) => {
+        if (!active) return;
+        statusObj = status;
+        status.addEventListener('change', handleChange);
+      })
+      .catch(() => undefined);
+
+    return () => {
+      active = false;
+      statusObj?.removeEventListener('change', handleChange);
+    };
+  }, []);
+
+  // Subscribe to user's Firestore pushSubscriptions for multi-device management
+  useEffect(() => {
+    if (
+      !isAuthenticated ||
+      !activeUid ||
+      activeUid === LOCAL_OFFLINE_UID ||
+      !auth.currentUser ||
+      auth.currentUser.uid !== activeUid ||
+      !auth.currentUser.emailVerified
+    ) {
+      setRegisteredSubscriptions([]);
+      return;
+    }
+
+    const q = query(
+      collection(db, 'users', activeUid, 'pushSubscriptions'),
+      where('uid', '==', activeUid)
+    );
+
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list: PushSubscriptionDoc[] = snap.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          const ts = data.updatedAt as { toMillis?: () => number } | undefined;
+          return {
+            id: d.id,
+            deviceId: typeof data.deviceId === 'string' ? data.deviceId : '',
+            deviceName: typeof data.deviceName === 'string' ? data.deviceName : 'Browser Device',
+            platform: typeof data.platform === 'string' ? data.platform : 'Web',
+            enabled: Boolean(data.enabled),
+            updatedAtMs: typeof ts?.toMillis === 'function' ? ts.toMillis() : Date.now(),
+          };
+        });
+        list.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+        setRegisteredSubscriptions(list);
+      },
+      () => {
+        // Ignore offline/transient listener failures gracefully
+      }
+    );
+
+    return () => unsub();
+  }, [activeUid, isAuthenticated]);
+
   // Monitor Service Worker readiness, register periodic sync, and listen for SW background messages
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
@@ -966,6 +1172,9 @@ export function useReminderNotifications(
             if (!mounted) return;
             if (sub && loadPushCredential()) {
               setBackgroundPushStatus('subscribed');
+            } else if (!sub && loadPushCredential()) {
+              clearPushCredential();
+              setBackgroundPushStatus('unsubscribed');
             }
           });
         }
@@ -987,6 +1196,13 @@ export function useReminderNotifications(
         }
       } else if (msg.type === 'SW_REMINDER_FOCUS') {
         const reminderId = typeof msg.reminderId === 'string' ? msg.reminderId : '';
+        const jobId = typeof msg.jobId === 'string' ? msg.jobId : '';
+        const view = toValidNavView(msg.view);
+        if (view && onNavigateRef.current) {
+          onNavigateRef.current(view, view === 'jobs' && jobId ? jobId : null);
+        } else if (reminderId && reminderId !== 'test' && reminderId !== 'push' && onNavigateRef.current) {
+          onNavigateRef.current('reminders', null);
+        }
         if (reminderId) {
           const found = remindersRef.current.find((r) => r.id === reminderId);
           if (found) {
@@ -995,6 +1211,24 @@ export function useReminderNotifications(
               prev.some((p) => p.id === found.id) ? prev : [found, ...prev].slice(0, 5)
             );
           }
+        }
+      } else if (msg.type === 'SW_SUBSCRIPTION_ROTATED') {
+        const cred = msg.credential as {
+          subscriptionId?: string;
+          pushToken?: string;
+          endpoint?: string;
+          vapidPublicKey?: string;
+          updatedAt?: number;
+        } | null;
+        if (cred?.subscriptionId && cred?.pushToken && cred?.endpoint) {
+          savePushCredential({
+            subscriptionId: cred.subscriptionId,
+            pushToken: cred.pushToken,
+            endpoint: cred.endpoint,
+            vapidPublicKey: cred.vapidPublicKey || '',
+            updatedAt: cred.updatedAt || Date.now(),
+          });
+          setBackgroundPushStatus('subscribed');
         }
       } else if (msg.type === 'SW_REMINDER_FIRED' || msg.type === 'SW_PUSH_RECEIVED') {
         const payload = (msg.reminder || msg.payload) as Record<string, unknown> | undefined;
@@ -1088,12 +1322,23 @@ export function useReminderNotifications(
     return () => window.removeEventListener('online', onOnline);
   }, [isAuthenticated, syncRemindersToPushServer]);
 
-  // Open deep-linked reminder alert when launched from OS notification click (?reminder=...)
+  // Open deep-linked screen & reminder alert when launched from OS/Push notification click (?view=...&reminder=...&jobId=...)
   useEffect(() => {
-    if (!isAuthenticated || reminders.length === 0) return;
+    if (!isAuthenticated) return;
     try {
       const params = new URLSearchParams(window.location.search);
+      const viewParam = toValidNavView(params.get('view'));
+      const jobIdParam = params.get('jobId');
       const remId = params.get('reminder');
+
+      if (!viewParam && !jobIdParam && !remId) return;
+
+      if (viewParam && onNavigateRef.current) {
+        onNavigateRef.current(viewParam, viewParam === 'jobs' && jobIdParam ? jobIdParam : null);
+      } else if (remId && remId !== 'test' && remId !== 'push' && onNavigateRef.current) {
+        onNavigateRef.current('reminders', null);
+      }
+
       if (remId) {
         const target = reminders.find((r) => r.id === remId && !r.completed);
         if (target) {
@@ -1101,14 +1346,20 @@ export function useReminderNotifications(
           setActiveAlerts((prev) =>
             prev.some((p) => p.id === target.id) ? prev : [target, ...prev].slice(0, 5)
           );
+        } else if (reminders.length === 0 && remId !== 'test' && remId !== 'push') {
+          // Wait until workspace reminders hydrate before stripping ?reminder=
+          return;
         }
-        params.delete('reminder');
-        const nextUrl =
-          window.location.pathname +
-          (params.toString() ? `?${params.toString()}` : '') +
-          window.location.hash;
-        window.history.replaceState({}, '', nextUrl);
       }
+
+      params.delete('view');
+      params.delete('jobId');
+      params.delete('reminder');
+      const nextUrl =
+        window.location.pathname +
+        (params.toString() ? `?${params.toString()}` : '') +
+        window.location.hash;
+      window.history.replaceState({}, '', nextUrl);
     } catch {
       // ignore
     }
@@ -1308,8 +1559,13 @@ export function useReminderNotifications(
     serviceWorkerReady,
     periodicSyncActive,
     backgroundPushStatus,
+    isRegisteringPush,
+    pushError,
+    isIOSInstallRequired: isIOSNonStandalone(),
+    registeredSubscriptions,
     enableBackgroundPush,
     disableBackgroundPush,
     testBackgroundPush,
+    removeRegisteredSubscription,
   };
 }

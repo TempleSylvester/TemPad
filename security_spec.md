@@ -4,10 +4,11 @@
 1. Every document in TemPad lives strictly under `/users/{userId}` and carries an immutable `uid` field matching both `{userId}` and `request.auth.uid`.
 2. Users must be authenticated with a verified email (`request.auth != null && request.auth.token.email_verified == true`) for all reads and writes.
 3. No collection is publicly readable, and `/users` root listing is strictly forbidden to prevent user enumeration or PII exposure.
-4. All document IDs (`userId`, `prefId`, `jobId`, `taskId`, `noteId`, `reminderId`, `activityId`, `deviceId`) must pass `isValidId()` (`^[a-zA-Z0-9_\-]+$`, max 128 chars).
-5. All string fields enforce explicit `.size()` bounds and all arrays enforce bounded `.size()` limits with element type checks.
-6. `createdAt` and `updatedAt` timestamps are strictly enforced against `request.time` on creation/update, and `createdAt` + `uid` + `id` are immutable after creation.
-7. Update operations use explicit action branches with `affectedKeys().hasOnly(...)` combined with full `isValid[Entity]` schema validation.
+4. All document IDs (`userId`, `prefId`, `jobId`, `taskId`, `noteId`, `reminderId`, `activityId`, `deviceId`, `subscriptionId`) must pass `isValidId()` (`^[a-zA-Z0-9_\-]+$`, max 128 chars).
+5. Push subscriptions under `/users/{userId}/pushSubscriptions/{subscriptionId}` validate `https://` endpoint bounds, bounded `keys` (`p256dh`, `auth`), and strict owner isolation (`isOwner(userId)`).
+6. All string fields enforce explicit `.size()` bounds and all arrays enforce bounded `.size()` limits with element type checks.
+7. `createdAt` and `updatedAt` timestamps are strictly enforced against `request.time` on creation/update, and `createdAt` + `uid` + `id` are immutable after creation.
+8. Update operations use explicit action branches with `affectedKeys().hasOnly(...)` combined with full `isValid[Entity]` schema validation.
 
 ## 2. Adversarial "Dirty Dozen" Payloads (Expected: PERMISSION_DENIED)
 1. **Cross-User Read**: User B attempts `get(/users/userA/jobs/job1)`.

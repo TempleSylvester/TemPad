@@ -204,6 +204,18 @@ function isWithinQuietHoursSW(cfg: SWStoredConfig): boolean {
   return start <= end ? cur >= start && cur < end : cur >= start || cur < end;
 }
 
+function urlBase64ToUint8ArraySW(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = atob(base64);
+  const buffer = new ArrayBuffer(rawData.length);
+  const outputArray = new Uint8Array(buffer);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
 async function broadcastToClients(payload: unknown): Promise<SWWindowClient[]> {
   const list = await sw.clients.matchAll({ type: 'window', includeUncontrolled: true });
   for (const client of list) {
@@ -221,11 +233,37 @@ async function showReminderNotification(rem: {
   repeatEnabled?: boolean;
   repeatIntervalMinutes?: number;
   tag?: string;
+  view?: string;
+  url?: string;
+  isTest?: boolean;
 }) {
+  const isTestOrGeneral = Boolean(rem.isTest || rem.id === 'test' || rem.id === 'push');
   const isRecurringDay = Boolean(
-    rem.repeatEnabled && isDayRecurring(Number(rem.repeatIntervalMinutes) || 0)
+    !isTestOrGeneral &&
+      rem.repeatEnabled &&
+      isDayRecurring(Number(rem.repeatIntervalMinutes) || 0)
   );
-  await sw.registration.showNotification(`TemPad Reminder: ${rem.title}`, {
+
+  const view =
+    rem.view ||
+    (rem.isTest ? 'settings' : rem.jobId ? 'jobs' : 'reminders');
+
+  const fallbackUrl = rem.isTest
+    ? '/?view=settings'
+    : `/?view=${encodeURIComponent(view)}${
+        !isTestOrGeneral ? `&reminder=${encodeURIComponent(rem.id)}` : ''
+      }${rem.jobId ? `&jobId=${encodeURIComponent(rem.jobId)}` : ''}`;
+
+  const targetUrl =
+    typeof rem.url === 'string' && rem.url.startsWith('/') ? rem.url : fallbackUrl;
+
+  const displayTitle = isTestOrGeneral
+    ? rem.title.startsWith('TemPad')
+      ? rem.title
+      : `TemPad: ${rem.title}`
+    : `TemPad Reminder: ${rem.title}`;
+
+  await sw.registration.showNotification(displayTitle, {
     body: rem.body || 'Scheduled TemPad reminder',
     icon: '/pwa-192x192.png',
     badge: '/pwa-192x192.png',
@@ -237,16 +275,19 @@ async function showReminderNotification(rem: {
     data: {
       reminderId: rem.id,
       jobId: rem.jobId || '',
+      view,
       triggerAt: rem.triggerAt || '',
       repeatEnabled: Boolean(rem.repeatEnabled),
       repeatIntervalMinutes: Number(rem.repeatIntervalMinutes) || 0,
-      url: `/?reminder=${encodeURIComponent(rem.id)}`,
+      url: targetUrl,
     },
-    actions: [
-      { action: 'snooze-15', title: 'Snooze 15m' },
-      { action: 'done', title: isRecurringDay ? 'Next / Dismiss' : 'Mark Done' },
-      { action: 'open', title: 'Open Alarm' },
-    ],
+    actions: isTestOrGeneral
+      ? [{ action: 'open', title: 'Open TemPad' }]
+      : [
+          { action: 'snooze-15', title: 'Snooze 15m' },
+          { action: 'done', title: isRecurringDay ? 'Next / Dismiss' : 'Mark Done' },
+          { action: 'open', title: 'Open Alarm' },
+        ],
   });
 }
 
@@ -287,6 +328,7 @@ async function checkAndFireDueRemindersInSW(reason: string): Promise<void> {
       triggerAt: rem.triggerAt,
       repeatEnabled: rem.repeatEnabled,
       repeatIntervalMinutes: rem.repeatIntervalMinutes,
+      view: 'reminders',
       tag: `tempad-rem-${rem.id}`,
     });
 
@@ -382,10 +424,20 @@ sw.addEventListener('push', (rawEvent) => {
         typeof payload.body === 'string' && payload.body
           ? payload.body
           : 'You have an upcoming reminder in TemPad.';
+      const isTest = Boolean(payload.isTest || reminderId === 'test');
+      const view =
+        typeof payload.view === 'string'
+          ? payload.view
+          : isTest
+            ? 'settings'
+            : typeof payload.jobId === 'string' && payload.jobId
+              ? 'jobs'
+              : 'reminders';
+      const url = typeof payload.url === 'string' ? payload.url : undefined;
 
       // Mark locally as fired so opening the app right away doesn't double-fire OS notifications
       const targetStr = typeof payload.targetStr === 'string' ? payload.targetStr : '';
-      if (reminderId !== 'push' && targetStr) {
+      if (reminderId !== 'push' && reminderId !== 'test' && targetStr) {
         const cfg = await idbGet<SWStoredConfig>(SW_CONFIG_KEY);
         if (cfg) {
           await idbPut(SW_CONFIG_KEY, {
@@ -405,6 +457,9 @@ sw.addEventListener('push', (rawEvent) => {
         repeatEnabled: Boolean(payload.repeatEnabled),
         repeatIntervalMinutes: Number(payload.repeatIntervalMinutes) || 0,
         tag: typeof payload.tag === 'string' ? payload.tag : `tempad-push-${reminderId}`,
+        view,
+        url,
+        isTest,
       });
 
       await broadcastToClients({
@@ -423,6 +478,8 @@ sw.addEventListener('notificationclick', (rawEvent) => {
   };
   const data = (event.notification.data || {}) as Record<string, unknown>;
   const reminderId = typeof data.reminderId === 'string' ? data.reminderId : '';
+  const jobId = typeof data.jobId === 'string' ? data.jobId : '';
+  const view = typeof data.view === 'string' ? data.view : reminderId === 'test' ? 'settings' : 'reminders';
   const action = event.action || 'open';
 
   event.notification.close();
@@ -476,23 +533,87 @@ sw.addEventListener('notificationclick', (rawEvent) => {
       }
 
       const targetUrl =
-        typeof data.url === 'string' && data.url ? data.url : '/';
+        typeof data.url === 'string' && data.url.startsWith('/') ? data.url : '/';
       const clientsList = await sw.clients.matchAll({
         type: 'window',
         includeUncontrolled: true,
       });
 
       if (clientsList.length > 0) {
-        const first = clientsList[0];
-        if (first.focus) await first.focus();
-        first.postMessage({
+        const targetClient = clientsList.find((c) => c.focused) || clientsList[0];
+        if (targetClient.focus) await targetClient.focus();
+        targetClient.postMessage({
           type: 'SW_REMINDER_FOCUS',
           reminderId,
+          jobId,
+          view,
+          url: targetUrl,
         });
         return;
       }
 
       await sw.clients.openWindow(targetUrl);
+    })()
+  );
+});
+
+// Automatically refresh browser push subscription if the push service rotates keys in background
+sw.addEventListener('pushsubscriptionchange', (rawEvent) => {
+  const event = rawEvent as {
+    oldSubscription?: PushSubscription | null;
+    newSubscription?: PushSubscription | null;
+    waitUntil: (p: Promise<unknown>) => void;
+  };
+
+  event.waitUntil(
+    (async () => {
+      try {
+        let sub = event.newSubscription || null;
+        if (!sub) {
+          let applicationServerKey: BufferSource | undefined =
+            event.oldSubscription?.options?.applicationServerKey || undefined;
+          if (!applicationServerKey) {
+            const resp = await fetch('/api/push/vapid-public-key');
+            if (resp.ok) {
+              const json = (await resp.json()) as { publicKey?: string };
+              if (json.publicKey) {
+                applicationServerKey = urlBase64ToUint8ArraySW(json.publicKey);
+              }
+            }
+          }
+          if (!applicationServerKey) return;
+          sub = await sw.registration.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey,
+          });
+        }
+
+        const regResp = await fetch('/api/push/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ subscription: sub.toJSON() }),
+        });
+
+        if (regResp.ok) {
+          const data = (await regResp.json()) as {
+            subscriptionId?: string;
+            pushToken?: string;
+            vapidPublicKey?: string;
+          };
+          await broadcastToClients({
+            type: 'SW_SUBSCRIPTION_ROTATED',
+            credential: {
+              subscriptionId: data.subscriptionId || '',
+              pushToken: data.pushToken || '',
+              endpoint: sub.endpoint,
+              vapidPublicKey: data.vapidPublicKey || '',
+              updatedAt: Date.now(),
+            },
+          });
+        }
+      } catch {
+        // Will re-register next time app opens
+      }
     })()
   );
 });

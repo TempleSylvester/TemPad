@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
-import { ShieldCheck, Sun, Moon, Monitor, ArrowRight, Copy, Check, ExternalLink } from 'lucide-react';
+import { ShieldCheck, Sun, Moon, Monitor, ArrowRight, Copy, Check, ExternalLink, CloudOff } from 'lucide-react';
 import { useTemPad } from '../context/TemPadContext';
 import { firebaseProjectId } from '../firebase/config';
 
 const LOGO_URL = '/assets/aistudio/TemPad_Neon_Checkmark_Icon_af183147.png';
 
 export const AuthScreen: React.FC = () => {
-  const { signInWithGoogle, authError, preferences, updatePreferences } = useTemPad();
+  const { signInWithGoogle, enterOfflineWorkspace, isOnline, authError, preferences, updatePreferences } = useTemPad();
   const [signingIn, setSigningIn] = useState(false);
   const [localError, setLocalError] = useState('');
   const [copiedHost, setCopiedHost] = useState(false);
@@ -179,7 +179,7 @@ export const AuthScreen: React.FC = () => {
             <button
               type="button"
               onClick={() => handleSignIn(false)}
-              disabled={signingIn}
+              disabled={signingIn || !isOnline}
               className="mt-7 w-full flex items-center justify-center gap-3 rounded-xl bg-[#299E49] dark:bg-[#62E66B] px-5 py-3 text-sm font-semibold text-white dark:text-[#080B09] hover:opacity-95 active:scale-[0.99] transition disabled:opacity-60 cursor-pointer"
             >
               <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
@@ -188,8 +188,23 @@ export const AuthScreen: React.FC = () => {
                   d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27 3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10 5.35 0 9.25-3.67 9.25-9.09 0-1.15-.15-1.81-.15-1.81Z"
                 />
               </svg>
-              <span>{signingIn ? 'Connecting to Google...' : 'Continue with Google'}</span>
-              {!signingIn && <ArrowRight className="h-4 w-4" />}
+              <span>
+                {!isOnline
+                  ? 'Google Sign-In needs internet'
+                  : signingIn
+                    ? 'Connecting to Google...'
+                    : 'Continue with Google'}
+              </span>
+              {!signingIn && isOnline && <ArrowRight className="h-4 w-4" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => enterOfflineWorkspace()}
+              className="mt-2.5 w-full flex items-center justify-center gap-2 rounded-xl border border-[#DCE3DE] dark:border-[#343B36] bg-[#F6F8F6] dark:bg-[#1B201D] px-5 py-2.5 text-xs font-semibold text-[#18211B] dark:text-[#F2F5F2] hover:border-[#299E49] dark:hover:border-[#62E66B] transition cursor-pointer"
+            >
+              <CloudOff className="h-3.5 w-3.5 text-[#299E49] dark:text-[#62E66B]" />
+              <span>Continue Offline (Local Workspace)</span>
             </button>
 
             <div className="mt-6 pt-5 border-t border-[#DCE3DE] dark:border-[#343B36] flex items-start gap-2.5 text-xs text-[#65716A] dark:text-[#737D76]">

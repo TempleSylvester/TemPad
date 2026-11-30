@@ -18,17 +18,22 @@ import {
   Smartphone,
   Sun,
   Trash2,
+  Upload,
   User,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { useTemPad } from '../context/TemPadContext';
 import {
   CURRENCIES,
   DEFAULT_NAV_ORDER,
   NAV_LABELS,
+  RINGTONE_PATTERNS,
   type CurrencyCode,
   type DateFormatOption,
   type JobSortOption,
   type NavSectionId,
+  type RingtonePattern,
   type ThemeMode,
   type TimeFormatOption,
 } from '../types/tempad';
@@ -41,6 +46,9 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
 }) => {
   const {
     user,
+    isLocalOfflineSession,
+    isOnline,
+    signInWithGoogle,
     profile,
     preferences,
     updateProfile,
@@ -57,6 +65,7 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const currentDevice = getDeviceInfo();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const ringtoneInputRef = useRef<HTMLInputElement>(null);
 
   const [displayName, setDisplayName] = useState(profile?.displayName || '');
   const [photoURL, setPhotoURL] = useState(profile?.photoURL || '');
@@ -211,9 +220,26 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <p className="text-xs text-[#65716A] dark:text-[#A5ADA7]">
-              Google Account: <span className="font-medium text-[#18211B] dark:text-[#F2F5F2]">{user?.email}</span>
-            </p>
+            <div className="text-xs text-[#65716A] dark:text-[#A5ADA7]">
+              {isLocalOfflineSession ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span>Mode: <span className="font-medium text-[#18211B] dark:text-[#F2F5F2]">Local Offline Workspace</span></span>
+                  {isOnline && (
+                    <button
+                      type="button"
+                      onClick={() => signInWithGoogle()}
+                      className="font-semibold text-[#299E49] dark:text-[#62E66B] hover:underline cursor-pointer"
+                    >
+                      Sign in with Google to sync
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <>
+                  Google Account: <span className="font-medium text-[#18211B] dark:text-[#F2F5F2]">{user?.email || 'Cached offline session'}</span>
+                </>
+              )}
+            </div>
             <button
               type="submit"
               disabled={savingProfile}
@@ -264,21 +290,55 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
 
       {/* 3. Notifications */}
       <section className="rounded-2xl bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] p-5 space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <h2 className="font-display text-base font-bold text-[#18211B] dark:text-[#F2F5F2] flex items-center gap-2">
             <Bell className="h-4 w-4 text-[#299E49] dark:text-[#62E66B]" />
-            Notifications &amp; Reminders
+            Notifications, Ringtone &amp; Pop-Ups
           </h2>
-          {notifications.isSupported && (
+          <div className="flex flex-wrap items-center gap-2">
+            {notifications.isSupported && (
+              <button
+                type="button"
+                onClick={() => notifications.requestPermission()}
+                className="rounded-xl border border-[#DCE3DE] dark:border-[#343B36] px-3 py-1.5 text-xs font-medium cursor-pointer"
+              >
+                Notification Access: {notifications.permission}
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => notifications.requestPermission()}
-              className="rounded-xl border border-[#DCE3DE] dark:border-[#343B36] px-3 py-1.5 text-xs font-medium cursor-pointer"
+              onClick={() => notifications.testDeviceNotification()}
+              className="rounded-xl border border-[#DCE3DE] dark:border-[#343B36] px-3 py-1.5 text-xs font-medium hover:border-[#299E49] dark:hover:border-[#62E66B] cursor-pointer"
             >
-              Browser Permission: {notifications.permission}
+              Test Alert
             </button>
-          )}
+            <button
+              type="button"
+              onClick={() => notifications.previewRingtone()}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                notifications.isRinging
+                  ? 'bg-amber-500 text-white'
+                  : 'bg-[#299E49] dark:bg-[#62E66B] text-white dark:text-[#080B09]'
+              }`}
+            >
+              {notifications.isRinging ? (
+                <>
+                  <VolumeX className="h-3.5 w-3.5" />
+                  Stop Ring
+                </>
+              ) : (
+                <>
+                  <Volume2 className="h-3.5 w-3.5" />
+                  Test Ringtone
+                </>
+              )}
+            </button>
+          </div>
         </div>
+
+        <p className="text-xs text-[#65716A] dark:text-[#A5ADA7]">
+          On PC (Windows / macOS), allowed notifications appear in the bottom-right corner with your OS alert tone. On Android/mobile, allow browser notifications and Pop-ups / Display over other apps in your device settings for lock-screen visibility.
+        </p>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
           <label className="flex items-center justify-between rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] px-3.5 py-2.5 cursor-pointer">
@@ -294,7 +354,19 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
           </label>
 
           <label className="flex items-center justify-between rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] px-3.5 py-2.5 cursor-pointer">
-            <span>Sound chime (local device)</span>
+            <span>Full-screen alarm pop-up (Display over app)</span>
+            <input
+              type="checkbox"
+              checked={notifications.localSettings.fullScreenAlarm}
+              onChange={(e) =>
+                notifications.updateLocalSettings({ fullScreenAlarm: e.target.checked })
+              }
+              className="accent-[#299E49] dark:accent-[#62E66B]"
+            />
+          </label>
+
+          <label className="flex items-center justify-between rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] px-3.5 py-2.5 cursor-pointer">
+            <span>Ringtone alarm sound</span>
             <input
               type="checkbox"
               checked={notifications.localSettings.soundEnabled}
@@ -304,6 +376,83 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
               className="accent-[#299E49] dark:accent-[#62E66B]"
             />
           </label>
+
+          <label className="flex items-center justify-between rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] px-3.5 py-2.5 cursor-pointer">
+            <span>Continuous ringing until dismissed</span>
+            <input
+              type="checkbox"
+              checked={notifications.localSettings.ringtoneLoop}
+              onChange={(e) =>
+                notifications.updateLocalSettings({ ringtoneLoop: e.target.checked })
+              }
+              className="accent-[#299E49] dark:accent-[#62E66B]"
+            />
+          </label>
+
+          <div className="flex items-center justify-between gap-2 rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] px-3.5 py-2">
+            <span>Ringtone style</span>
+            <select
+              value={notifications.localSettings.ringtonePattern}
+              onChange={(e) =>
+                notifications.updateLocalSettings({
+                  ringtonePattern: e.target.value as RingtonePattern,
+                })
+              }
+              className="rounded-lg bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] px-2 py-1 text-xs max-w-[180px]"
+            >
+              {RINGTONE_PATTERNS.map((p) => (
+                <option
+                  key={p.id}
+                  value={p.id}
+                  disabled={p.id === 'custom' && !notifications.hasCustomRingtone}
+                >
+                  {p.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] px-3.5 py-2">
+            <span className="truncate">
+              {notifications.localSettings.customRingtoneName || 'Device audio ringtone'}
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => ringtoneInputRef.current?.click()}
+                className="inline-flex items-center gap-1 rounded-lg bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] px-2.5 py-1 text-xs font-medium cursor-pointer"
+              >
+                <Upload className="h-3 w-3" />
+                Choose Audio
+              </button>
+              {notifications.hasCustomRingtone && (
+                <button
+                  type="button"
+                  onClick={() => notifications.clearCustomRingtone()}
+                  className="text-xs text-[#65716A] hover:text-red-500 cursor-pointer"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <input
+              ref={ringtoneInputRef}
+              type="file"
+              accept="audio/*"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file) return;
+                const res = await notifications.uploadCustomRingtone(file);
+                showToast(
+                  res.ok
+                    ? { type: 'success', title: 'Custom ringtone saved', description: file.name }
+                    : { type: 'error', title: 'Invalid audio file', description: res.error }
+                );
+              }}
+              className="hidden"
+            />
+          </div>
 
           <label className="flex items-center justify-between rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] px-3.5 py-2.5 cursor-pointer">
             <span>Vibration on mobile</span>

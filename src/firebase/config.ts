@@ -87,11 +87,17 @@ export function handleFirestoreError(
 }
 
 async function testConnection() {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+      // Only log when genuinely online; offline launches operate from IndexedDB
+      if (typeof navigator !== 'undefined' && navigator.onLine) {
+        console.warn('Firestore connection check skipped or unreachable.');
+      }
     }
   }
 }

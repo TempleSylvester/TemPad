@@ -23,11 +23,13 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase/config';
+import { auth, db, googleProvider } from '../firebase/config';
 import {
+  computeNextRecurrenceIso,
   CURRENCIES,
   DEFAULT_NAV_ORDER,
   DEFAULT_PREFERENCES,
+  isDayBasedRecurrence,
   JOB_PRIORITIES,
   JOB_STATUSES,
   PAYMENT_STATUSES,
@@ -58,6 +60,7 @@ import {
 } from '../types/tempad';
 import {
   clampString,
+  formatDateTimeValue,
   generateId,
   getDeviceInfo,
   isValidDocId,
@@ -66,11 +69,24 @@ import {
   sanitizeImageDataUrl,
   toTimestampMs,
 } from '../utils/formatters';
+import {
+  deleteWorkspaceSnapshot,
+  enqueueSyncOp,
+  getStoredSessionUser,
+  LOCAL_OFFLINE_UID,
+  loadWorkspaceSnapshot,
+  saveWorkspaceSnapshot,
+  setStoredSessionUser,
+  type OfflineSessionUser,
+  type PendingSyncOp,
+  type SyncCollection,
+  type WorkspaceSnapshot,
+} from '../utils/offlineStore';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { getInitialLocalTheme, useThemeEffect } from '../hooks/useTheme';
-import { useReminderNotifications, type LocalNotificationSettings } from '../hooks/useNotifications';
+import { useReminderNotifications } from '../hooks/useNotifications';
 
-export type SyncStatus = 'online-synced' | 'syncing' | 'offline' | 'error';
+export type SyncStatus = 'online-synced' | 'syncing' | 'offline';
 
 const ALLOWED_STICKY_COLORS: StickyColor[] = ['yellow', 'blue', 'green', 'pink', 'lavender', 'cream'];
 const ALLOWED_THEMES: ThemeMode[] = ['dark', 'light', 'system'];
@@ -80,8 +96,7 @@ const ALLOWED_JOB_VIEWS: ('list' | 'grid')[] = ['list', 'grid'];
 const ALLOWED_SORTS: JobSortOption[] = ['recent', 'deadline', 'priority', 'client', 'updated'];
 const ALLOWED_CURRENCIES = new Set<CurrencyCode>(CURRENCIES.map((c) => c.code));
 const ALLOWED_NAV_IDS = new Set<NavSectionId>(DEFAULT_NAV_ORDER);
-const MAX_BACKUP_TEXT_CHARS = 5 * 1024 * 1024;
-const MAX_IMPORT_ITEMS_PER_COLLECTION = 500;
+const MAX_BACKUP_TEXT_CHARS = 25 * 1024 * 1024;
 
 function sanitizePriority(val: unknown): JobPriority {
   return typeof val === 'string' && JOB_PRIORITIES.includes(val as JobPriority)
@@ -105,29 +120,6 @@ function sanitizeStickyColor(val: unknown): StickyColor {
   return typeof val === 'string' && ALLOWED_STICKY_COLORS.includes(val as StickyColor)
     ? (val as StickyColor)
     : 'yellow';
-}
-
-const LAST_SYNC_KEY = (uid: string) => `tempad_last_synced_${uid}`;
-const PENDING_QUEUE_KEY = (uid: string) => `tempad_pending_queue_${uid}`;
-
-function readStoredNumber(key: string): number | null {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return null;
-    const num = Number(raw);
-    return Number.isFinite(num) && num > 0 ? num : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeStoredValue(key: string, val: string | null) {
-  try {
-    if (val === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, val);
-  } catch {
-    // Ignore storage quota or private-browsing errors
-  }
 }
 
 function dedupeById<T extends { id: string }>(items: T[]): T[] {
@@ -283,7 +275,7 @@ export interface AuthErrorInfo {
   message: string;
 }
 
-function getAuthErrorCode(err: unknown): string {
+function getFirebaseErrorCode(err: unknown): string {
   if (typeof err === 'object' && err !== null && 'code' in err) {
     return String((err as { code?: unknown }).code || '');
   }
@@ -291,7 +283,7 @@ function getAuthErrorCode(err: unknown): string {
 }
 
 function formatAuthError(err: unknown): AuthErrorInfo {
-  const code = getAuthErrorCode(err);
+  const code = getFirebaseErrorCode(err);
   const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
 
   if (code === 'auth/unauthorized-domain') {
@@ -319,8 +311,8 @@ function formatAuthError(err: unknown): AuthErrorInfo {
   if (code === 'auth/network-request-failed') {
     return {
       code,
-      title: 'Network error during sign-in',
-      message: 'Could not reach Google authentication servers. Check your internet connection and try again.',
+      title: 'Offline right now',
+      message: 'Could not reach Google servers. You can continue offline and sync later when internet is back.',
     };
   }
 
@@ -331,8 +323,138 @@ function formatAuthError(err: unknown): AuthErrorInfo {
   };
 }
 
+function mergeRemoteCollection<T extends { id: string }>(
+  remoteItems: T[],
+  localItems: T[],
+  pendingOps: PendingSyncOp[],
+  collectionName: SyncCollection
+): T[] {
+  const pendingForCol = pendingOps.filter((op) => op.collection === collectionName);
+  if (pendingForCol.length === 0) {
+    return remoteItems;
+  }
+
+  const deletedIds = new Set(
+    pendingForCol.filter((op) => op.kind === 'delete').map((op) => op.docId)
+  );
+  const localById = new Map(localItems.map((item) => [item.id, item]));
+  const mergedMap = new Map<string, T>();
+
+  for (const item of remoteItems) {
+    if (!deletedIds.has(item.id)) {
+      mergedMap.set(item.id, item);
+    }
+  }
+
+  for (const op of pendingForCol) {
+    if (op.kind === 'delete') continue;
+    const localItem = localById.get(op.docId);
+    if (localItem) {
+      mergedMap.set(op.docId, localItem);
+    }
+  }
+
+  return Array.from(mergedMap.values());
+}
+
+function buildJobFirestorePayload(uid: string, job: Job) {
+  return {
+    id: job.id,
+    uid,
+    clientName: clampString(job.clientName, 160) || 'Untitled Client',
+    jobTitle: clampString(job.jobTitle, 200),
+    description: clampString(job.description, 4000),
+    category: clampString(job.category, 60) || 'Other',
+    priority: sanitizePriority(job.priority),
+    status: sanitizeJobStatus(job.status),
+    startDate: clampString(job.startDate, 40),
+    deadline: clampString(job.deadline, 40),
+    reminderAt: clampString(job.reminderAt, 40),
+    clientPhone: clampString(job.clientPhone, 40),
+    clientEmail: clampString(job.clientEmail, 160),
+    whatsapp: clampString(job.whatsapp, 40),
+    notes: clampString(job.notes, 10000),
+    pinned: Boolean(job.pinned),
+    archived: Boolean(job.archived),
+    checklist: sanitizeChecklist(job.checklist),
+    referenceLinks: sanitizeReferenceLinks(job.referenceLinks),
+    attachments: sanitizeAttachments(job.attachments),
+    payment: sanitizePayment(job.payment),
+    completedAt: job.completedAt ?? null,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+}
+
+function buildTaskFirestorePayload(uid: string, task: QuickTask) {
+  return {
+    id: task.id,
+    uid,
+    title: clampString(task.title, 240) || 'Untitled Task',
+    category: clampString(task.category, 60) || 'Personal',
+    priority: sanitizePriority(task.priority),
+    completed: Boolean(task.completed),
+    deadline: clampString(task.deadline, 40),
+    reminderAt: clampString(task.reminderAt, 40),
+    notes: clampString(task.notes, 2000),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+}
+
+function buildNoteFirestorePayload(uid: string, note: StickyNote) {
+  return {
+    id: note.id,
+    uid,
+    title: clampString(note.title, 160),
+    content: clampString(note.content, 5000),
+    color: sanitizeStickyColor(note.color),
+    pinned: Boolean(note.pinned),
+    archived: Boolean(note.archived),
+    completed: Boolean(note.completed),
+    reminderAt: clampString(note.reminderAt, 40),
+    order: Number.isFinite(Number(note.order)) ? Number(note.order) : Date.now(),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+}
+
+function buildReminderFirestorePayload(uid: string, rem: Reminder) {
+  return {
+    id: rem.id,
+    uid,
+    title: clampString(rem.title, 200) || 'Reminder',
+    description: clampString(rem.description, 1000),
+    type: clampString(rem.type, 60) || 'Custom activity',
+    jobId: isValidDocId(rem.jobId) ? rem.jobId : '',
+    jobName: clampString(rem.jobName, 160),
+    triggerAt: clampString(rem.triggerAt, 50),
+    repeatIntervalMinutes: Number.isFinite(Number(rem.repeatIntervalMinutes))
+      ? Math.min(43200, Math.max(0, Math.round(Number(rem.repeatIntervalMinutes))))
+      : 0,
+    repeatEnabled: Boolean(rem.repeatEnabled && Number(rem.repeatIntervalMinutes) > 0),
+    snoozedUntil: clampString(rem.snoozedUntil, 50),
+    completed: Boolean(rem.completed),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+}
+
+function buildActivityFirestorePayload(uid: string, act: ActivityEntry) {
+  return {
+    id: act.id,
+    uid,
+    jobId: clampString(act.jobId, 128),
+    jobName: clampString(act.jobName, 160),
+    action: clampString(act.action, 80) || 'Updated',
+    detail: clampString(act.detail, 300),
+    createdAt: serverTimestamp(),
+  };
+}
+
 interface TemPadContextValue {
-  user: User | null;
+  user: OfflineSessionUser | null;
+  isLocalOfflineSession: boolean;
   authLoading: boolean;
   authError: AuthErrorInfo | null;
   dataLoading: boolean;
@@ -363,6 +485,7 @@ interface TemPadContextValue {
   showToast: (toast: Omit<ToastMessage, 'id'>) => void;
   dismissToast: (id: string) => void;
   signInWithGoogle: (options?: { useRedirect?: boolean }) => Promise<void>;
+  enterOfflineWorkspace: () => Promise<void>;
   signOut: () => Promise<void>;
   saveOnboardingProfile: (displayName: string, photoURL?: string) => Promise<void>;
   updateProfile: (patch: { displayName?: string; photoURL?: string }) => Promise<void>;
@@ -383,27 +506,20 @@ interface TemPadContextValue {
   updateReminder: (reminderId: string, patch: Partial<Reminder>) => Promise<void>;
   deleteReminder: (reminderId: string) => Promise<void>;
   snoozeReminder: (reminder: Reminder, minutes: number) => Promise<void>;
-  completeReminder: (reminder: Reminder) => Promise<void>;
+  completeReminder: (reminder: Reminder, endSeries?: boolean) => Promise<void>;
   revokeDevice: (deviceId: string) => Promise<void>;
   exportBackupJSON: () => Promise<void>;
   importBackupJSON: (jsonText: string, mode: 'merge' | 'replace') => Promise<{ importedCount: number }>;
   clearLocalCache: () => Promise<void>;
   deleteAccountAndData: () => Promise<void>;
-  notifications: {
-    localSettings: LocalNotificationSettings;
-    updateLocalSettings: (patch: Partial<LocalNotificationSettings>) => void;
-    permission: NotificationPermission;
-    requestPermission: () => Promise<NotificationPermission>;
-    activeAlerts: Reminder[];
-    dismissAlert: (id: string) => void;
-    isSupported: boolean;
-  };
+  notifications: ReturnType<typeof useReminderNotifications>;
 }
 
 const TemPadContext = createContext<TemPadContextValue | null>(null);
 
 export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<User | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [sessionUser, setSessionUser] = useState<OfflineSessionUser | null>(() => getStoredSessionUser());
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState<AuthErrorInfo | null>(null);
   const [dataLoading, setDataLoading] = useState(false);
@@ -424,11 +540,9 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [activity, setActivity] = useState<ActivityEntry[]>([]);
   const [devices, setDevices] = useState<ConnectedDevice[]>([]);
 
+  const [pendingOps, setPendingOps] = useState<PendingSyncOp[]>([]);
   const [pendingCollections, setPendingCollections] = useState<Record<string, boolean>>({});
-  const [pendingWriteOps, setPendingWriteOps] = useState(0);
-  const [localQueuePending, setLocalQueuePending] = useState(false);
   const [isReconnectingSync, setIsReconnectingSync] = useState(false);
-  const [syncErrorMessage, setSyncErrorMessage] = useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
 
   const [activeView, setActiveView] = useState<AppView>('jobs');
@@ -439,142 +553,446 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const isOnline = useOnlineStatus();
   const resolvedTheme = useThemeEffect(preferences.theme);
   const deviceInfo = useMemo(() => getDeviceInfo(), []);
-  const jobsRef = useRef<Job[]>(jobs);
-  jobsRef.current = jobs;
+
+  const activeUser = useMemo<OfflineSessionUser | null>(() => {
+    if (firebaseUser) {
+      return {
+        uid: firebaseUser.uid,
+        email: firebaseUser.email || '',
+        displayName: firebaseUser.displayName || 'Creator',
+        photoURL: firebaseUser.photoURL || '',
+        isLocalOnly: false,
+      };
+    }
+    return sessionUser;
+  }, [firebaseUser, sessionUser]);
+
+  const activeUid = activeUser?.uid || '';
+  const isLocalOfflineSession = Boolean(activeUser?.isLocalOnly);
+
+  // Live snapshot ref so synchronous/rapid mutations never lose concurrent edits
+  const workspaceRef = useRef<WorkspaceSnapshot>({
+    profile: null,
+    preferences: null,
+    jobs: [],
+    tasks: [],
+    notes: [],
+    reminders: [],
+    activity: [],
+    devices: [],
+    pendingOps: [],
+    lastSyncedAt: null,
+  });
+
+  const flushingRef = useRef(false);
   const wasOnlineRef = useRef<boolean>(isOnline);
-  const hadOfflineQueueRef = useRef<boolean>(false);
 
   const showToast = useCallback((toast: Omit<ToastMessage, 'id'>) => {
     const id = generateId('toast');
     setToasts((prev) => [...prev.slice(-3), { ...toast, id }]);
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4200);
+    }, 3800);
   }, []);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const markSyncedNow = useCallback((uid?: string) => {
-    const now = Date.now();
-    setLastSyncedAt(now);
-    setSyncErrorMessage(null);
-    if (uid) {
-      writeStoredValue(LAST_SYNC_KEY(uid), String(now));
-    }
-  }, []);
-
-  const reportStructuredError = useCallback(
-    (err: unknown, operationType: OperationType, path: string | null) => {
-      try {
-        handleFirestoreError(err, operationType, path);
-      } catch (structuredErr) {
-        console.error(structuredErr);
+  const persistWorkspace = useCallback(
+    (uid: string, next: WorkspaceSnapshot) => {
+      workspaceRef.current = next;
+      if (uid) {
+        void saveWorkspaceSnapshot(uid, next);
       }
     },
     []
   );
 
-  const runOfflineWrite = useCallback(
-    async (operationType: OperationType, path: string, writeFn: () => Promise<void>) => {
-      const uid = auth.currentUser?.uid;
-      setPendingWriteOps((c) => c + 1);
-      setLocalQueuePending(true);
-      if (uid) {
-        writeStoredValue(PENDING_QUEUE_KEY(uid), '1');
-      }
-      if (!navigator.onLine) {
-        hadOfflineQueueRef.current = true;
-      }
+  // Flush queued local changes silently to Cloud Firestore in the background
+  const flushOutboxToFirestore = useCallback(async () => {
+    if (!firebaseUser || !navigator.onLine || flushingRef.current) return;
+    const uid = firebaseUser.uid;
+    const currentOps = workspaceRef.current.pendingOps;
+    if (currentOps.length === 0) return;
 
-      const writePromise = writeFn().then(
-        () => {
-          setPendingWriteOps((c) => Math.max(0, c - 1));
-          markSyncedNow(uid);
-        },
-        (err) => {
-          setPendingWriteOps((c) => Math.max(0, c - 1));
-          const code = getAuthErrorCode(err);
-          // Network/offline interruptions stay queued in Firestore IndexedDB — do not mark as Sync Failed
-          if (
-            code === 'unavailable' ||
-            code === 'network-request-failed' ||
-            !navigator.onLine
-          ) {
-            hadOfflineQueueRef.current = true;
-            return;
+    flushingRef.current = true;
+    setIsReconnectingSync(true);
+
+    try {
+      await enableNetwork(db).catch(() => undefined);
+
+      const completedKeys = new Set<string>();
+      const snapshot = workspaceRef.current;
+
+      for (const op of currentOps) {
+        try {
+          if (op.collection === 'profile') {
+            const ref = doc(db, 'users', uid);
+            const prof = snapshot.profile;
+            if (!prof) {
+              completedKeys.add(op.key);
+              continue;
+            }
+            if (op.kind === 'create') {
+              await setDoc(ref, {
+                uid,
+                email: clampString(prof.email || firebaseUser.email || '', 200),
+                displayName: clampString(prof.displayName, 100) || 'Creator',
+                photoURL: clampString(sanitizeHttpUrl(prof.photoURL), 1000),
+                onboardingComplete: Boolean(prof.onboardingComplete),
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            } else if (op.kind === 'update') {
+              try {
+                await updateDoc(ref, {
+                  displayName: clampString(prof.displayName, 100) || 'Creator',
+                  photoURL: clampString(sanitizeHttpUrl(prof.photoURL), 1000),
+                  onboardingComplete: Boolean(prof.onboardingComplete),
+                  updatedAt: serverTimestamp(),
+                });
+              } catch (err) {
+                if (getFirebaseErrorCode(err) === 'not-found') {
+                  await setDoc(ref, {
+                    uid,
+                    email: clampString(prof.email || firebaseUser.email || '', 200),
+                    displayName: clampString(prof.displayName, 100) || 'Creator',
+                    photoURL: clampString(sanitizeHttpUrl(prof.photoURL), 1000),
+                    onboardingComplete: Boolean(prof.onboardingComplete),
+                    createdAt: serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  });
+                } else {
+                  throw err;
+                }
+              }
+            }
+            completedKeys.add(op.key);
+          } else if (op.collection === 'preferences') {
+            const ref = doc(db, 'users', uid, 'preferences', 'main');
+            const prefs = snapshot.preferences || { ...DEFAULT_PREFERENCES, uid };
+            if (op.kind === 'create') {
+              await setDoc(ref, {
+                ...DEFAULT_PREFERENCES,
+                ...sanitizePreferencesPatch(prefs),
+                uid,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            } else if (op.kind === 'update') {
+              const patch = sanitizePreferencesPatch((op.patch || prefs) as Partial<UserPreferences>);
+              try {
+                await updateDoc(ref, {
+                  ...patch,
+                  updatedAt: serverTimestamp(),
+                });
+              } catch (err) {
+                if (getFirebaseErrorCode(err) === 'not-found') {
+                  await setDoc(ref, {
+                    ...DEFAULT_PREFERENCES,
+                    ...sanitizePreferencesPatch(prefs),
+                    uid,
+                    createdAt: serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  });
+                } else {
+                  throw err;
+                }
+              }
+            }
+            completedKeys.add(op.key);
+          } else if (op.collection === 'jobs') {
+            const ref = doc(db, 'users', uid, 'jobs', op.docId);
+            if (op.kind === 'delete') {
+              await deleteDoc(ref);
+              completedKeys.add(op.key);
+            } else {
+              const job = snapshot.jobs.find((j) => j.id === op.docId);
+              if (!job) {
+                completedKeys.add(op.key);
+                continue;
+              }
+              if (op.kind === 'create') {
+                await setDoc(ref, buildJobFirestorePayload(uid, job));
+              } else {
+                const patch = op.patch ? { ...op.patch, updatedAt: serverTimestamp() } : buildJobFirestorePayload(uid, job);
+                try {
+                  await updateDoc(ref, patch);
+                } catch (err) {
+                  if (getFirebaseErrorCode(err) === 'not-found') {
+                    await setDoc(ref, buildJobFirestorePayload(uid, job));
+                  } else {
+                    throw err;
+                  }
+                }
+              }
+              completedKeys.add(op.key);
+            }
+          } else if (op.collection === 'tasks') {
+            const ref = doc(db, 'users', uid, 'tasks', op.docId);
+            if (op.kind === 'delete') {
+              await deleteDoc(ref);
+              completedKeys.add(op.key);
+            } else {
+              const task = snapshot.tasks.find((t) => t.id === op.docId);
+              if (!task) {
+                completedKeys.add(op.key);
+                continue;
+              }
+              if (op.kind === 'create') {
+                await setDoc(ref, buildTaskFirestorePayload(uid, task));
+              } else {
+                const patch = op.patch ? { ...op.patch, updatedAt: serverTimestamp() } : buildTaskFirestorePayload(uid, task);
+                try {
+                  await updateDoc(ref, patch);
+                } catch (err) {
+                  if (getFirebaseErrorCode(err) === 'not-found') {
+                    await setDoc(ref, buildTaskFirestorePayload(uid, task));
+                  } else {
+                    throw err;
+                  }
+                }
+              }
+              completedKeys.add(op.key);
+            }
+          } else if (op.collection === 'notes') {
+            const ref = doc(db, 'users', uid, 'notes', op.docId);
+            if (op.kind === 'delete') {
+              await deleteDoc(ref);
+              completedKeys.add(op.key);
+            } else {
+              const note = snapshot.notes.find((n) => n.id === op.docId);
+              if (!note) {
+                completedKeys.add(op.key);
+                continue;
+              }
+              if (op.kind === 'create') {
+                await setDoc(ref, buildNoteFirestorePayload(uid, note));
+              } else {
+                const patch = op.patch ? { ...op.patch, updatedAt: serverTimestamp() } : buildNoteFirestorePayload(uid, note);
+                try {
+                  await updateDoc(ref, patch);
+                } catch (err) {
+                  if (getFirebaseErrorCode(err) === 'not-found') {
+                    await setDoc(ref, buildNoteFirestorePayload(uid, note));
+                  } else {
+                    throw err;
+                  }
+                }
+              }
+              completedKeys.add(op.key);
+            }
+          } else if (op.collection === 'reminders') {
+            const ref = doc(db, 'users', uid, 'reminders', op.docId);
+            if (op.kind === 'delete') {
+              await deleteDoc(ref);
+              completedKeys.add(op.key);
+            } else {
+              const rem = snapshot.reminders.find((r) => r.id === op.docId);
+              if (!rem) {
+                completedKeys.add(op.key);
+                continue;
+              }
+              if (op.kind === 'create') {
+                await setDoc(ref, buildReminderFirestorePayload(uid, rem));
+              } else {
+                const patch = op.patch ? { ...op.patch, updatedAt: serverTimestamp() } : buildReminderFirestorePayload(uid, rem);
+                try {
+                  await updateDoc(ref, patch);
+                } catch (err) {
+                  if (getFirebaseErrorCode(err) === 'not-found') {
+                    await setDoc(ref, buildReminderFirestorePayload(uid, rem));
+                  } else {
+                    throw err;
+                  }
+                }
+              }
+              completedKeys.add(op.key);
+            }
+          } else if (op.collection === 'activity') {
+            const ref = doc(db, 'users', uid, 'activity', op.docId);
+            if (op.kind === 'delete') {
+              await deleteDoc(ref);
+              completedKeys.add(op.key);
+            } else {
+              const act = snapshot.activity.find((a) => a.id === op.docId);
+              if (!act) {
+                completedKeys.add(op.key);
+                continue;
+              }
+              await setDoc(ref, buildActivityFirestorePayload(uid, act));
+              completedKeys.add(op.key);
+            }
+          } else if (op.collection === 'devices') {
+            const ref = doc(db, 'users', uid, 'devices', op.docId);
+            if (op.kind === 'update') {
+              await updateDoc(ref, {
+                ...(op.patch || { revoked: true }),
+                updatedAt: serverTimestamp(),
+              }).catch(() => undefined);
+            }
+            completedKeys.add(op.key);
           }
-          reportStructuredError(err, operationType, path);
-          const msg =
-            code === 'permission-denied'
-              ? 'Sync blocked by security rules. Please check your sign-in session and retry.'
-              : 'Some changes could not sync to the cloud. Tap Retry to sync again.';
-          setSyncErrorMessage(msg);
-          showToast({
-            type: 'error',
-            title: 'Sync failed',
-            description: msg,
-          });
+        } catch (err) {
+          // Never interrupt user or show errors: leave in outbox for background retry
+          const code = getFirebaseErrorCode(err);
+          console.debug('Background sync deferred for', op.key, code || err);
         }
-      );
-
-      // While offline (or on slow/dropping networks), return immediately after local IndexedDB queueing
-      if (!navigator.onLine) {
-        await Promise.resolve();
-        return;
       }
 
-      await Promise.race([
-        writePromise,
-        new Promise<void>((resolve) => {
-          window.setTimeout(resolve, 450);
-        }),
-      ]);
+      if (completedKeys.size > 0) {
+        const remaining = workspaceRef.current.pendingOps.filter((op) => !completedKeys.has(op.key));
+        const now = Date.now();
+        setPendingOps(remaining);
+        setLastSyncedAt(now);
+        persistWorkspace(uid, {
+          ...workspaceRef.current,
+          pendingOps: remaining,
+          lastSyncedAt: now,
+        });
+      }
+
+      await waitForPendingWrites(db).catch(() => undefined);
+    } finally {
+      flushingRef.current = false;
+      setIsReconnectingSync(false);
+    }
+  }, [firebaseUser, persistWorkspace]);
+
+  // Helper to commit a workspace mutation locally first, then trigger silent background sync
+  const commitLocalMutation = useCallback(
+    (
+      updater: (prev: WorkspaceSnapshot) => WorkspaceSnapshot,
+      syncOp?: Omit<PendingSyncOp, 'key' | 'updatedAt'>
+    ) => {
+      const uid = activeUid;
+      if (!uid) return;
+      const base = workspaceRef.current;
+      const updated = updater(base);
+      const nextQueue = syncOp ? enqueueSyncOp(updated.pendingOps, syncOp) : updated.pendingOps;
+      const finalSnapshot: WorkspaceSnapshot = {
+        ...updated,
+        pendingOps: nextQueue,
+      };
+      persistWorkspace(uid, finalSnapshot);
+      setPendingOps(nextQueue);
+
+      if (firebaseUser && navigator.onLine) {
+        void flushOutboxToFirestore();
+      }
     },
-    [markSyncedNow, reportStructuredError, showToast]
+    [activeUid, firebaseUser, persistWorkspace, flushOutboxToFirestore]
   );
 
-  // Auth listener + redirect result completion
+  // Auth listener + offline session fallback + local-to-cloud migration
   useEffect(() => {
     let mounted = true;
 
-    getRedirectResult(auth).catch((err) => {
-      if (!mounted) return;
-      const formatted = formatAuthError(err);
-      setAuthError(formatted);
-      showToast({
-        type: 'error',
-        title: formatted.title,
-        description: formatted.message,
+    if (navigator.onLine) {
+      getRedirectResult(auth).catch((err) => {
+        if (!mounted) return;
+        const code = getFirebaseErrorCode(err);
+        if (code === 'auth/network-request-failed' || !navigator.onLine) return;
+        const formatted = formatAuthError(err);
+        setAuthError(formatted);
       });
-    });
+    }
 
-    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
       if (!mounted) return;
-      setUser(firebaseUser);
-      setAuthLoading(false);
-      if (firebaseUser) {
+
+      if (fbUser) {
+        const nextSession: OfflineSessionUser = {
+          uid: fbUser.uid,
+          email: fbUser.email || '',
+          displayName: fbUser.displayName || 'Creator',
+          photoURL: fbUser.photoURL || '',
+          isLocalOnly: false,
+        };
+
+        // Migrate any offline records created in local-only mode into this Google account
+        const localGuest = await loadWorkspaceSnapshot(LOCAL_OFFLINE_UID);
+        const hasGuestData =
+          localGuest.jobs.length > 0 ||
+          localGuest.tasks.length > 0 ||
+          localGuest.notes.length > 0 ||
+          localGuest.reminders.length > 0;
+
+        if (hasGuestData) {
+          const cloudLocal = await loadWorkspaceSnapshot(fbUser.uid);
+          let nextOps = [...cloudLocal.pendingOps];
+          const existingJobIds = new Set(cloudLocal.jobs.map((j) => j.id));
+          const mergedJobs = [...cloudLocal.jobs];
+          for (const j of localGuest.jobs) {
+            if (!existingJobIds.has(j.id)) {
+              mergedJobs.push({ ...j, uid: fbUser.uid });
+              nextOps = enqueueSyncOp(nextOps, { collection: 'jobs', docId: j.id, kind: 'create' });
+            }
+          }
+          const existingTaskIds = new Set(cloudLocal.tasks.map((t) => t.id));
+          const mergedTasks = [...cloudLocal.tasks];
+          for (const t of localGuest.tasks) {
+            if (!existingTaskIds.has(t.id)) {
+              mergedTasks.push({ ...t, uid: fbUser.uid });
+              nextOps = enqueueSyncOp(nextOps, { collection: 'tasks', docId: t.id, kind: 'create' });
+            }
+          }
+          const existingNoteIds = new Set(cloudLocal.notes.map((n) => n.id));
+          const mergedNotes = [...cloudLocal.notes];
+          for (const n of localGuest.notes) {
+            if (!existingNoteIds.has(n.id)) {
+              mergedNotes.push({ ...n, uid: fbUser.uid });
+              nextOps = enqueueSyncOp(nextOps, { collection: 'notes', docId: n.id, kind: 'create' });
+            }
+          }
+          const existingRemIds = new Set(cloudLocal.reminders.map((r) => r.id));
+          const mergedReminders = [...cloudLocal.reminders];
+          for (const r of localGuest.reminders) {
+            if (!existingRemIds.has(r.id)) {
+              mergedReminders.push({ ...r, uid: fbUser.uid });
+              nextOps = enqueueSyncOp(nextOps, { collection: 'reminders', docId: r.id, kind: 'create' });
+            }
+          }
+
+          await saveWorkspaceSnapshot(fbUser.uid, {
+            ...cloudLocal,
+            jobs: mergedJobs,
+            tasks: mergedTasks,
+            notes: mergedNotes,
+            reminders: mergedReminders,
+            pendingOps: nextOps,
+          });
+          await deleteWorkspaceSnapshot(LOCAL_OFFLINE_UID);
+        }
+
+        setStoredSessionUser(nextSession);
+        setSessionUser(nextSession);
+        setFirebaseUser(fbUser);
         setAuthError(null);
-        setLastSyncedAt(readStoredNumber(LAST_SYNC_KEY(firebaseUser.uid)));
-        const hasPersistedQueue = Boolean(localStorage.getItem(PENDING_QUEUE_KEY(firebaseUser.uid)));
-        setLocalQueuePending(hasPersistedQueue);
-        hadOfflineQueueRef.current = hasPersistedQueue;
+        setAuthLoading(false);
       } else {
-        setProfile(null);
-        setProfileLoaded(false);
-        setJobs([]);
-        setTasks([]);
-        setNotes([]);
-        setReminders([]);
-        setActivity([]);
-        setDevices([]);
-        setSelectedJobId(null);
-        setPendingCollections({});
-        setPendingWriteOps(0);
-        setLocalQueuePending(false);
-        setSyncErrorMessage(null);
-        setLastSyncedAt(null);
+        setFirebaseUser(null);
+        const stored = getStoredSessionUser();
+        // If offline with a previous session OR explicitly using local offline workspace, keep user inside app
+        if (stored && (!navigator.onLine || stored.isLocalOnly)) {
+          setSessionUser(stored);
+        } else {
+          setSessionUser(null);
+          setProfile(null);
+          setProfileLoaded(false);
+          setJobs([]);
+          setTasks([]);
+          setNotes([]);
+          setReminders([]);
+          setActivity([]);
+          setDevices([]);
+          setPendingOps([]);
+          setPendingCollections({});
+          setSelectedJobId(null);
+          setLastSyncedAt(null);
+        }
+        setAuthLoading(false);
       }
     });
 
@@ -582,14 +1000,82 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       mounted = false;
       unsub();
     };
-  }, [showToast]);
+  }, []);
+
+  // Hydrate workspace immediately from IndexedDB whenever activeUid changes (works 100% offline)
+  useEffect(() => {
+    if (!activeUid) return;
+    let cancelled = false;
+    setDataLoading(true);
+
+    loadWorkspaceSnapshot(activeUid).then((snap) => {
+      if (cancelled) return;
+
+      // Ensure local-only or offline-cached users always have an operable profile
+      let resolvedProfile = snap.profile;
+      if (!resolvedProfile && isLocalOfflineSession) {
+        resolvedProfile = {
+          uid: activeUid,
+          email: '',
+          displayName: 'Creator',
+          photoURL: '',
+          onboardingComplete: true,
+        };
+      }
+
+      const resolvedPrefs: UserPreferences = {
+        ...DEFAULT_PREFERENCES,
+        ...(snap.preferences || {}),
+        uid: activeUid,
+        theme: snap.preferences?.theme || getInitialLocalTheme(),
+        navOrder:
+          Array.isArray(snap.preferences?.navOrder) && snap.preferences.navOrder.length > 0
+            ? snap.preferences.navOrder
+            : [...DEFAULT_NAV_ORDER],
+        hiddenNavItems: Array.isArray(snap.preferences?.hiddenNavItems)
+          ? snap.preferences.hiddenNavItems
+          : [],
+      };
+
+      const hydratedSnap: WorkspaceSnapshot = {
+        ...snap,
+        profile: resolvedProfile,
+        preferences: resolvedPrefs,
+      };
+      workspaceRef.current = hydratedSnap;
+
+      setProfile(resolvedProfile);
+      // If offline or local-only, mark profileLoaded immediately so app never hangs on loading
+      if (!navigator.onLine || isLocalOfflineSession || resolvedProfile) {
+        setProfileLoaded(true);
+      }
+      setPreferences(resolvedPrefs);
+      setJobs(snap.jobs);
+      setTasks(snap.tasks);
+      setNotes(snap.notes);
+      setReminders(snap.reminders);
+      setActivity(snap.activity);
+      setDevices(snap.devices);
+      setPendingOps(snap.pendingOps);
+      setLastSyncedAt(snap.lastSyncedAt);
+      setDataLoading(false);
+
+      if (firebaseUser && navigator.onLine && snap.pendingOps.length > 0) {
+        void flushOutboxToFirestore();
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeUid, isLocalOfflineSession, firebaseUser, flushOutboxToFirestore]);
 
   const syncCurrentDevice = useCallback(async () => {
-    if (!user || !profile?.onboardingComplete || !navigator.onLine) return;
-    const deviceRef = doc(db, 'users', user.uid, 'devices', deviceInfo.deviceId);
+    if (!firebaseUser || !profile?.onboardingComplete || !navigator.onLine) return;
+    const deviceRef = doc(db, 'users', firebaseUser.uid, 'devices', deviceInfo.deviceId);
     try {
       const existingSnap = await getDocs(
-        query(collection(db, 'users', user.uid, 'devices'), where('uid', '==', user.uid))
+        query(collection(db, 'users', firebaseUser.uid, 'devices'), where('uid', '==', firebaseUser.uid))
       );
       const alreadyExists = existingSnap.docs.some((d) => d.id === deviceInfo.deviceId);
       if (alreadyExists) {
@@ -605,7 +1091,7 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       } else {
         await setDoc(deviceRef, {
           id: deviceInfo.deviceId,
-          uid: user.uid,
+          uid: firebaseUser.uid,
           deviceName: clampString(deviceInfo.deviceName, 120),
           deviceType: clampString(deviceInfo.deviceType, 60),
           browser: clampString(deviceInfo.browser, 80),
@@ -617,22 +1103,19 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         });
       }
     } catch {
-      // non-fatal when offline
+      // Silent background sync
     }
-  }, [user, profile?.onboardingComplete, deviceInfo]);
+  }, [firebaseUser, profile?.onboardingComplete, deviceInfo]);
 
-  // Register / heartbeat current device once profile exists and whenever online
   useEffect(() => {
     if (!isOnline) return;
-    syncCurrentDevice();
+    void syncCurrentDevice();
   }, [isOnline, syncCurrentDevice]);
 
-  // Real-time Firestore listeners scoped strictly to authenticated UID
+  // Real-time Firestore listeners (background merge with local IndexedDB store; never blocks or shows error popups)
   useEffect(() => {
-    if (!user) return;
-    const uid = user.uid;
-    setDataLoading(true);
-    setSyncErrorMessage(null);
+    if (!firebaseUser) return;
+    const uid = firebaseUser.uid;
 
     const setColPending = (key: string, pending: boolean) => {
       setPendingCollections((prev) =>
@@ -640,65 +1123,71 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       );
     };
 
-    const profilePath = `users/${uid}`;
     const unsubProfile = onSnapshot(
       doc(db, 'users', uid),
       { includeMetadataChanges: true },
       (snap) => {
         setColPending('profile', snap.metadata.hasPendingWrites);
         setProfileLoaded(true);
-        if (snap.exists()) {
-          const data = snap.data() as UserProfile;
-          setProfile(data);
-        } else {
-          setProfile(null);
+        const hasPendingProfileOp = workspaceRef.current.pendingOps.some(
+          (op) => op.collection === 'profile'
+        );
+        if (hasPendingProfileOp && workspaceRef.current.profile) {
+          return;
         }
-        if (!snap.metadata.fromCache) {
-          markSyncedNow(uid);
+        const remoteProfile = snap.exists() ? (snap.data() as UserProfile) : null;
+        if (remoteProfile) {
+          setProfile(remoteProfile);
+          persistWorkspace(uid, { ...workspaceRef.current, profile: remoteProfile });
+        } else if (!snap.metadata.fromCache) {
+          setProfile(null);
         }
         setDataLoading(false);
       },
       (err) => {
-        setSyncErrorMessage('Could not load workspace profile from cloud.');
+        setProfileLoaded(true);
         setDataLoading(false);
-        reportStructuredError(err, OperationType.GET, profilePath);
+        console.debug('Profile listener deferred:', getFirebaseErrorCode(err) || err);
       }
     );
 
-    const prefPath = `users/${uid}/preferences/main`;
     const unsubPrefs = onSnapshot(
       doc(db, 'users', uid, 'preferences', 'main'),
       { includeMetadataChanges: true },
       (snap) => {
         setColPending('preferences', snap.metadata.hasPendingWrites);
+        const hasPendingPrefOp = workspaceRef.current.pendingOps.some(
+          (op) => op.collection === 'preferences'
+        );
+        if (hasPendingPrefOp) return;
+
         if (snap.exists()) {
           const data = snap.data() as UserPreferences;
-          setPreferences({
+          const mergedPrefs: UserPreferences = {
             ...DEFAULT_PREFERENCES,
             ...data,
+            uid,
             navOrder:
               Array.isArray(data.navOrder) && data.navOrder.length > 0
                 ? data.navOrder
                 : [...DEFAULT_NAV_ORDER],
             hiddenNavItems: Array.isArray(data.hiddenNavItems) ? data.hiddenNavItems : [],
-          });
+          };
+          setPreferences(mergedPrefs);
+          persistWorkspace(uid, { ...workspaceRef.current, preferences: mergedPrefs });
         }
-        if (!snap.metadata.fromCache) markSyncedNow(uid);
       },
       (err) => {
-        setSyncErrorMessage('Could not sync preferences.');
-        reportStructuredError(err, OperationType.GET, prefPath);
+        console.debug('Preferences listener deferred:', getFirebaseErrorCode(err) || err);
       }
     );
 
-    const jobsPath = `users/${uid}/jobs`;
     const unsubJobs = onSnapshot(
       query(collection(db, 'users', uid, 'jobs'), where('uid', '==', uid)),
       { includeMetadataChanges: true },
       (snap) => {
         setColPending('jobs', snap.metadata.hasPendingWrites);
-        if (!snap.metadata.fromCache) markSyncedNow(uid);
-        const list: Job[] = snap.docs.map((d) => {
+        const remoteList: Job[] = snap.docs.map((d) => {
           const raw = d.data({ serverTimestamps: 'estimate' }) as Job;
           return {
             ...raw,
@@ -707,22 +1196,26 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             updatedAtMs: toTimestampMs(raw.updatedAt) || Date.now(),
           };
         });
-        setJobs(list);
+        const merged = mergeRemoteCollection(
+          remoteList,
+          workspaceRef.current.jobs,
+          workspaceRef.current.pendingOps,
+          'jobs'
+        );
+        setJobs(merged);
+        persistWorkspace(uid, { ...workspaceRef.current, jobs: merged });
       },
       (err) => {
-        setSyncErrorMessage('Could not sync client jobs.');
-        reportStructuredError(err, OperationType.LIST, jobsPath);
+        console.debug('Jobs listener deferred:', getFirebaseErrorCode(err) || err);
       }
     );
 
-    const tasksPath = `users/${uid}/tasks`;
     const unsubTasks = onSnapshot(
       query(collection(db, 'users', uid, 'tasks'), where('uid', '==', uid)),
       { includeMetadataChanges: true },
       (snap) => {
         setColPending('tasks', snap.metadata.hasPendingWrites);
-        if (!snap.metadata.fromCache) markSyncedNow(uid);
-        const list: QuickTask[] = snap.docs.map((d) => {
+        const remoteList: QuickTask[] = snap.docs.map((d) => {
           const raw = d.data({ serverTimestamps: 'estimate' }) as QuickTask;
           return {
             ...raw,
@@ -731,22 +1224,26 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             updatedAtMs: toTimestampMs(raw.updatedAt) || Date.now(),
           };
         });
-        setTasks(list);
+        const merged = mergeRemoteCollection(
+          remoteList,
+          workspaceRef.current.tasks,
+          workspaceRef.current.pendingOps,
+          'tasks'
+        );
+        setTasks(merged);
+        persistWorkspace(uid, { ...workspaceRef.current, tasks: merged });
       },
       (err) => {
-        setSyncErrorMessage('Could not sync quick tasks.');
-        reportStructuredError(err, OperationType.LIST, tasksPath);
+        console.debug('Tasks listener deferred:', getFirebaseErrorCode(err) || err);
       }
     );
 
-    const notesPath = `users/${uid}/notes`;
     const unsubNotes = onSnapshot(
       query(collection(db, 'users', uid, 'notes'), where('uid', '==', uid)),
       { includeMetadataChanges: true },
       (snap) => {
         setColPending('notes', snap.metadata.hasPendingWrites);
-        if (!snap.metadata.fromCache) markSyncedNow(uid);
-        const list: StickyNote[] = snap.docs.map((d) => {
+        const remoteList: StickyNote[] = snap.docs.map((d) => {
           const raw = d.data({ serverTimestamps: 'estimate' }) as StickyNote;
           return {
             ...raw,
@@ -755,22 +1252,26 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             updatedAtMs: toTimestampMs(raw.updatedAt) || Date.now(),
           };
         });
-        setNotes(list);
+        const merged = mergeRemoteCollection(
+          remoteList,
+          workspaceRef.current.notes,
+          workspaceRef.current.pendingOps,
+          'notes'
+        );
+        setNotes(merged);
+        persistWorkspace(uid, { ...workspaceRef.current, notes: merged });
       },
       (err) => {
-        setSyncErrorMessage('Could not sync sticky notes.');
-        reportStructuredError(err, OperationType.LIST, notesPath);
+        console.debug('Notes listener deferred:', getFirebaseErrorCode(err) || err);
       }
     );
 
-    const remindersPath = `users/${uid}/reminders`;
     const unsubReminders = onSnapshot(
       query(collection(db, 'users', uid, 'reminders'), where('uid', '==', uid)),
       { includeMetadataChanges: true },
       (snap) => {
         setColPending('reminders', snap.metadata.hasPendingWrites);
-        if (!snap.metadata.fromCache) markSyncedNow(uid);
-        const list: Reminder[] = snap.docs.map((d) => {
+        const remoteList: Reminder[] = snap.docs.map((d) => {
           const raw = d.data({ serverTimestamps: 'estimate' }) as Reminder;
           return {
             ...raw,
@@ -779,39 +1280,47 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             updatedAtMs: toTimestampMs(raw.updatedAt) || Date.now(),
           };
         });
-        setReminders(list);
+        const merged = mergeRemoteCollection(
+          remoteList,
+          workspaceRef.current.reminders,
+          workspaceRef.current.pendingOps,
+          'reminders'
+        );
+        setReminders(merged);
+        persistWorkspace(uid, { ...workspaceRef.current, reminders: merged });
       },
       (err) => {
-        setSyncErrorMessage('Could not sync reminders.');
-        reportStructuredError(err, OperationType.LIST, remindersPath);
+        console.debug('Reminders listener deferred:', getFirebaseErrorCode(err) || err);
       }
     );
 
-    const activityPath = `users/${uid}/activity`;
     const unsubActivity = onSnapshot(
       query(collection(db, 'users', uid, 'activity'), where('uid', '==', uid)),
       { includeMetadataChanges: true },
       (snap) => {
         setColPending('activity', snap.metadata.hasPendingWrites);
-        const list: ActivityEntry[] = snap.docs
-          .map((d) => {
-            const raw = d.data({ serverTimestamps: 'estimate' }) as ActivityEntry;
-            return {
-              ...raw,
-              id: d.id,
-              createdAtMs: toTimestampMs(raw.createdAt) || Date.now(),
-            };
-          })
-          .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
-        setActivity(list);
+        const remoteList: ActivityEntry[] = snap.docs.map((d) => {
+          const raw = d.data({ serverTimestamps: 'estimate' }) as ActivityEntry;
+          return {
+            ...raw,
+            id: d.id,
+            createdAtMs: toTimestampMs(raw.createdAt) || Date.now(),
+          };
+        });
+        const merged = mergeRemoteCollection(
+          remoteList,
+          workspaceRef.current.activity,
+          workspaceRef.current.pendingOps,
+          'activity'
+        ).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+        setActivity(merged);
+        persistWorkspace(uid, { ...workspaceRef.current, activity: merged });
       },
       (err) => {
-        setSyncErrorMessage('Could not sync activity feed.');
-        reportStructuredError(err, OperationType.LIST, activityPath);
+        console.debug('Activity listener deferred:', getFirebaseErrorCode(err) || err);
       }
     );
 
-    const devicesPath = `users/${uid}/devices`;
     const unsubDevices = onSnapshot(
       query(collection(db, 'users', uid, 'devices'), where('uid', '==', uid)),
       { includeMetadataChanges: true },
@@ -827,18 +1336,19 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           })
           .filter((d) => !d.revoked);
         setDevices(list);
+        persistWorkspace(uid, { ...workspaceRef.current, devices: list });
       },
       (err) => {
-        reportStructuredError(err, OperationType.LIST, devicesPath);
+        console.debug('Devices listener deferred:', getFirebaseErrorCode(err) || err);
       }
     );
 
     const unsubInSync = onSnapshotsInSync(db, () => {
-      if (navigator.onLine) {
+      if (navigator.onLine && workspaceRef.current.pendingOps.length === 0) {
+        const now = Date.now();
         setPendingCollections({});
-        setLocalQueuePending(false);
-        writeStoredValue(PENDING_QUEUE_KEY(uid), null);
-        markSyncedNow(uid);
+        setLastSyncedAt(now);
+        persistWorkspace(uid, { ...workspaceRef.current, lastSyncedAt: now });
       }
     });
 
@@ -853,104 +1363,80 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       unsubDevices();
       unsubInSync();
     };
-  }, [user, markSyncedNow, reportStructuredError]);
+  }, [firebaseUser, persistWorkspace]);
 
-  const flushPendingSync = useCallback(
-    async (announceIfQueued = false) => {
-      if (!user || !navigator.onLine) return;
-      const uid = user.uid;
-      setIsReconnectingSync(true);
-      setSyncErrorMessage(null);
-      try {
-        await enableNetwork(db);
-        await waitForPendingWrites(db);
-        setPendingCollections({});
-        setLocalQueuePending(false);
-        writeStoredValue(PENDING_QUEUE_KEY(uid), null);
-        markSyncedNow(uid);
-        syncCurrentDevice();
-        if (announceIfQueued && hadOfflineQueueRef.current) {
-          hadOfflineQueueRef.current = false;
-          showToast({
-            type: 'success',
-            title: 'Back online',
-            description: 'Offline changes have been synced to your cloud workspace.',
-          });
-        }
-      } catch (err) {
-        const code = getAuthErrorCode(err);
-        if (code !== 'unavailable' && code !== 'network-request-failed' && navigator.onLine) {
-          setSyncErrorMessage('Automatic sync could not complete. Tap Retry to sync again.');
-        }
-      } finally {
-        setIsReconnectingSync(false);
-      }
-    },
-    [user, markSyncedNow, syncCurrentDevice, showToast]
-  );
-
-  // Automatic background synchronization when connectivity is restored
+  // Automatic silent background sync on reconnect, visibility, and periodic retry
   useEffect(() => {
     const cameBackOnline = !wasOnlineRef.current && isOnline;
     wasOnlineRef.current = isOnline;
 
-    if (!isOnline) return;
-    if (cameBackOnline || localQueuePending || syncErrorMessage) {
-      flushPendingSync(cameBackOnline);
+    if (!isOnline || !firebaseUser) return;
+    if (cameBackOnline || pendingOps.length > 0) {
+      void flushOutboxToFirestore();
+      void syncCurrentDevice();
     }
-  }, [isOnline, localQueuePending, syncErrorMessage, flushPendingSync]);
+  }, [isOnline, firebaseUser, pendingOps.length, flushOutboxToFirestore, syncCurrentDevice]);
+
+  useEffect(() => {
+    if (!isOnline || !firebaseUser || pendingOps.length === 0) return;
+    const timer = window.setInterval(() => {
+      void flushOutboxToFirestore();
+    }, 20000);
+    return () => window.clearInterval(timer);
+  }, [isOnline, firebaseUser, pendingOps.length, flushOutboxToFirestore]);
 
   const retrySync = useCallback(async () => {
-    if (!navigator.onLine) {
-      showToast({
-        type: 'warning',
-        title: 'Still offline',
-        description: 'Your changes stay safely stored locally and will sync automatically when online.',
-      });
-      return;
-    }
-    await flushPendingSync(false);
-    showToast({ type: 'success', title: 'Workspace synchronized' });
-  }, [flushPendingSync, showToast]);
+    if (!navigator.onLine || !firebaseUser) return;
+    await flushOutboxToFirestore();
+  }, [firebaseUser, flushOutboxToFirestore]);
 
   const hasPendingSync = useMemo(() => {
     return (
-      pendingWriteOps > 0 ||
-      localQueuePending ||
+      pendingOps.length > 0 ||
       Object.values(pendingCollections).some(Boolean)
     );
-  }, [pendingWriteOps, localQueuePending, pendingCollections]);
+  }, [pendingOps.length, pendingCollections]);
 
   const syncStatus: SyncStatus = useMemo(() => {
-    if (syncErrorMessage) return 'error';
-    if (!isOnline) return 'offline';
+    if (!isOnline || isLocalOfflineSession) return 'offline';
     if (hasPendingSync || isReconnectingSync) return 'syncing';
     return 'online-synced';
-  }, [syncErrorMessage, isOnline, hasPendingSync, isReconnectingSync]);
+  }, [isOnline, isLocalOfflineSession, hasPendingSync, isReconnectingSync]);
 
   const logActivity = useCallback(
     async (jobId: string, jobName: string, action: string, detail: string) => {
-      if (!user) return;
+      if (!activeUid) return;
       const id = generateId('act');
-      const path = `users/${user.uid}/activity/${id}`;
-      await runOfflineWrite(OperationType.CREATE, path, () =>
-        setDoc(doc(db, 'users', user.uid, 'activity', id), {
-          id,
-          uid: user.uid,
-          jobId: clampString(jobId, 128),
-          jobName: clampString(jobName, 160),
-          action: clampString(action, 80) || 'Updated',
-          detail: clampString(detail, 300),
-          createdAt: serverTimestamp(),
-        })
+      const entry: ActivityEntry = {
+        id,
+        uid: activeUid,
+        jobId: clampString(jobId, 128),
+        jobName: clampString(jobName, 160),
+        action: clampString(action, 80) || 'Updated',
+        detail: clampString(detail, 300),
+        createdAtMs: Date.now(),
+      };
+      setActivity((prev) => [entry, ...prev]);
+      commitLocalMutation(
+        (prev) => ({ ...prev, activity: [entry, ...prev.activity] }),
+        { collection: 'activity', docId: id, kind: 'create' }
       );
     },
-    [user, runOfflineWrite]
+    [activeUid, commitLocalMutation]
   );
 
   const signInWithGoogle = useCallback(
     async (options?: { useRedirect?: boolean }) => {
       setAuthError(null);
+      if (!navigator.onLine) {
+        const offlineMsg = 'You are offline. Use "Continue Offline" to open your workspace right now.';
+        setAuthError({
+          code: 'auth/network-request-failed',
+          title: 'Offline right now',
+          message: offlineMsg,
+        });
+        return;
+      }
       const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
 
       try {
@@ -960,9 +1446,8 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
         await signInWithPopup(auth, googleProvider);
       } catch (err) {
-        const code = getAuthErrorCode(err);
+        const code = getFirebaseErrorCode(err);
 
-        // Automatically fall back to redirect sign-in when browser blocks popups in a top-level tab
         if (
           (code === 'auth/popup-blocked' ||
             code === 'auth/operation-not-supported-in-this-environment') &&
@@ -975,92 +1460,117 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           } catch (redirectErr) {
             const formattedRedirect = formatAuthError(redirectErr);
             setAuthError(formattedRedirect);
-            showToast({
-              type: 'error',
-              title: formattedRedirect.title,
-              description: formattedRedirect.message,
-            });
             throw new Error(formattedRedirect.message);
           }
         }
 
         const formatted = formatAuthError(err);
         setAuthError(formatted);
-        showToast({
-          type: 'error',
-          title: formatted.title,
-          description: formatted.message,
-        });
         throw new Error(formatted.message);
       }
     },
-    [showToast]
+    []
   );
 
+  const enterOfflineWorkspace = useCallback(async () => {
+    const existing = getStoredSessionUser();
+    if (existing && !navigator.onLine) {
+      setSessionUser(existing);
+      return;
+    }
+    const localSession: OfflineSessionUser = {
+      uid: LOCAL_OFFLINE_UID,
+      email: '',
+      displayName: 'Creator',
+      photoURL: '',
+      isLocalOnly: true,
+    };
+    setStoredSessionUser(localSession);
+    setSessionUser(localSession);
+    setAuthError(null);
+  }, []);
+
   const signOut = useCallback(async () => {
-    await firebaseSignOut(auth);
+    setStoredSessionUser(null);
+    setSessionUser(null);
+    if (firebaseUser) {
+      await firebaseSignOut(auth).catch(() => undefined);
+    }
+    setProfile(null);
+    setProfileLoaded(false);
+    setJobs([]);
+    setTasks([]);
+    setNotes([]);
+    setReminders([]);
+    setActivity([]);
+    setDevices([]);
+    setPendingOps([]);
+    setSelectedJobId(null);
     showToast({ type: 'info', title: 'Signed out of TemPad' });
-  }, [showToast]);
+  }, [firebaseUser, showToast]);
 
   const saveOnboardingProfile = useCallback(
     async (displayName: string, photoURL?: string) => {
-      if (!user) return;
+      if (!activeUid) return;
       const cleanName = clampString(displayName, 100) || 'Creator';
-      const rawPhoto = photoURL !== undefined ? photoURL : user.photoURL || '';
+      const rawPhoto = photoURL !== undefined ? photoURL : activeUser?.photoURL || '';
       const cleanPhoto = clampString(sanitizeHttpUrl(rawPhoto), 1000);
-      const userPath = `users/${user.uid}`;
-      const prefPath = `users/${user.uid}/preferences/main`;
+      const nextProfile: UserProfile = {
+        uid: activeUid,
+        email: clampString(activeUser?.email || '', 200),
+        displayName: cleanName,
+        photoURL: cleanPhoto,
+        onboardingComplete: true,
+      };
+      const nextPrefs: UserPreferences = {
+        uid: activeUid,
+        ...DEFAULT_PREFERENCES,
+        theme: getInitialLocalTheme(),
+      };
 
-      await runOfflineWrite(OperationType.WRITE, userPath, () =>
-        setDoc(doc(db, 'users', user.uid), {
-          uid: user.uid,
-          email: clampString(user.email || '', 200),
-          displayName: cleanName,
-          photoURL: cleanPhoto,
-          onboardingComplete: true,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        })
+      setProfile(nextProfile);
+      setProfileLoaded(true);
+      setPreferences(nextPrefs);
+
+      commitLocalMutation(
+        (prev) => ({ ...prev, profile: nextProfile }),
+        { collection: 'profile', docId: activeUid, kind: 'create' }
       );
-
-      await runOfflineWrite(OperationType.WRITE, prefPath, () =>
-        setDoc(doc(db, 'users', user.uid, 'preferences', 'main'), {
-          uid: user.uid,
-          ...DEFAULT_PREFERENCES,
-          theme: getInitialLocalTheme(),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        })
+      commitLocalMutation(
+        (prev) => ({ ...prev, preferences: nextPrefs }),
+        { collection: 'preferences', docId: 'main', kind: 'create' }
       );
 
       showToast({ type: 'success', title: `Welcome to TemPad, ${cleanName}` });
     },
-    [user, runOfflineWrite, showToast]
+    [activeUid, activeUser, commitLocalMutation, showToast]
   );
 
   const updateProfile = useCallback(
     async (patch: { displayName?: string; photoURL?: string }) => {
-      if (!user || !profile) return;
-      const path = `users/${user.uid}`;
+      if (!activeUid || !profile) return;
       const nextPhoto =
         patch.photoURL !== undefined
           ? patch.photoURL.trim()
             ? clampString(sanitizeHttpUrl(patch.photoURL), 1000)
             : ''
           : sanitizeHttpUrl(profile.photoURL);
-      await runOfflineWrite(OperationType.UPDATE, path, () =>
-        updateDoc(doc(db, 'users', user.uid), {
-          displayName:
-            patch.displayName !== undefined
-              ? clampString(patch.displayName, 100) || profile.displayName
-              : profile.displayName,
-          photoURL: nextPhoto,
-          updatedAt: serverTimestamp(),
-        })
+      const nextProfile: UserProfile = {
+        ...profile,
+        displayName:
+          patch.displayName !== undefined
+            ? clampString(patch.displayName, 100) || profile.displayName
+            : profile.displayName,
+        photoURL: nextPhoto,
+      };
+      setProfile(nextProfile);
+      commitLocalMutation(
+        (prev) => ({ ...prev, profile: nextProfile }),
+        { collection: 'profile', docId: activeUid, kind: 'update' }
       );
       showToast({ type: 'success', title: 'Profile updated' });
     },
-    [user, profile, runOfflineWrite, showToast]
+    [activeUid, profile, commitLocalMutation, showToast]
   );
 
   const updatePreferences = useCallback(
@@ -1068,79 +1578,67 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const cleanPatch = sanitizePreferencesPatch(patch);
       if (Object.keys(cleanPatch).length === 0) return;
 
-      // Always apply locally immediately so theme/UI responds instantaneously
-      setPreferences((prev) => ({ ...prev, ...cleanPatch }));
-      if (!user) return;
-
-      const path = `users/${user.uid}/preferences/main`;
-      const ref = doc(db, 'users', user.uid, 'preferences', 'main');
-      const nextPrefs = {
+      const nextPrefs: UserPreferences = {
         ...preferences,
         ...cleanPatch,
-        uid: user.uid,
+        uid: activeUid || preferences.uid,
       };
+      setPreferences(nextPrefs);
 
-      if (preferences.createdAt) {
-        await runOfflineWrite(OperationType.UPDATE, path, () =>
-          updateDoc(ref, {
-            ...cleanPatch,
-            updatedAt: serverTimestamp(),
-          })
-        );
-      } else {
-        await runOfflineWrite(OperationType.WRITE, path, () =>
-          setDoc(ref, {
-            ...DEFAULT_PREFERENCES,
-            ...nextPrefs,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          })
-        );
-      }
+      if (!activeUid) return;
+      const kind = workspaceRef.current.preferences?.createdAt ? 'update' : 'create';
+      commitLocalMutation(
+        (prev) => ({ ...prev, preferences: nextPrefs }),
+        { collection: 'preferences', docId: 'main', kind, patch: cleanPatch as Record<string, unknown> }
+      );
     },
-    [user, preferences, runOfflineWrite]
+    [activeUid, preferences, commitLocalMutation]
   );
 
   const createReminder = useCallback(
     async (input: Partial<Reminder> & { title: string; triggerAt: string }) => {
-      if (!user) return '';
-      const id = input.id && /^[a-zA-Z0-9_\-]+$/.test(input.id) ? input.id : generateId('rem');
-      const path = `users/${user.uid}/reminders/${id}`;
-      await runOfflineWrite(OperationType.CREATE, path, () =>
-        setDoc(doc(db, 'users', user.uid, 'reminders', id), {
-          id,
-          uid: user.uid,
-          title: clampString(input.title, 200) || 'Reminder',
-          description: clampString(input.description || '', 1000),
-          type: clampString(input.type || 'Custom activity', 60),
-          jobId: clampString(input.jobId || '', 128),
-          jobName: clampString(input.jobName || '', 160),
-          triggerAt: clampString(input.triggerAt, 50),
-          repeatIntervalMinutes: Number(input.repeatIntervalMinutes) || 0,
-          repeatEnabled: Boolean(input.repeatEnabled && (Number(input.repeatIntervalMinutes) || 0) > 0),
-          snoozedUntil: clampString(input.snoozedUntil || '', 50),
-          completed: Boolean(input.completed),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        })
+      if (!activeUid) return '';
+      const id = isValidDocId(input.id) ? input.id : generateId('rem');
+      const now = Date.now();
+      const nextReminder: Reminder = {
+        id,
+        uid: activeUid,
+        title: clampString(input.title, 200) || 'Reminder',
+        description: clampString(input.description || '', 1000),
+        type: clampString(input.type || 'Custom activity', 60) || 'Custom activity',
+        jobId: isValidDocId(input.jobId) ? input.jobId : '',
+        jobName: clampString(input.jobName || '', 160),
+        triggerAt: clampString(input.triggerAt, 50),
+        repeatIntervalMinutes: Number(input.repeatIntervalMinutes) || 0,
+        repeatEnabled: Boolean(input.repeatEnabled && (Number(input.repeatIntervalMinutes) || 0) > 0),
+        snoozedUntil: clampString(input.snoozedUntil || '', 50),
+        completed: Boolean(input.completed),
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+
+      setReminders((prev) => [...prev, nextReminder]);
+      commitLocalMutation(
+        (prev) => ({ ...prev, reminders: [...prev.reminders, nextReminder] }),
+        { collection: 'reminders', docId: id, kind: 'create' }
       );
       return id;
     },
-    [user, runOfflineWrite]
+    [activeUid, commitLocalMutation]
   );
 
   const createJob = useCallback(
     async (input: Partial<Job> & { clientName: string }) => {
-      if (!user) return '';
+      if (!activeUid) return '';
       const id = isValidDocId(input.id) ? input.id : generateId('job');
-      const path = `users/${user.uid}/jobs/${id}`;
       const status = sanitizeJobStatus(input.status);
       const priority = sanitizePriority(input.priority);
       const safeJobIdForReminder = isValidDocId(id) ? id : '';
+      const now = Date.now();
 
-      const payload = {
+      const newJob: Job = {
         id,
-        uid: user.uid,
+        uid: activeUid,
         clientName: clampString(input.clientName, 160) || 'Untitled Client',
         jobTitle: clampString(input.jobTitle || '', 200),
         description: clampString(input.description || '', 4000),
@@ -1161,33 +1659,38 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         attachments: sanitizeAttachments(input.attachments),
         payment: sanitizePayment(input.payment),
         completedAt: status === 'Completed' ? new Date().toISOString() : null,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        createdAtMs: now,
+        updatedAtMs: now,
       };
 
-      await runOfflineWrite(OperationType.CREATE, path, () =>
-        setDoc(doc(db, 'users', user.uid, 'jobs', id), payload)
+      setJobs((prev) => [newJob, ...prev]);
+      commitLocalMutation(
+        (prev) => ({ ...prev, jobs: [newJob, ...prev.jobs] }),
+        { collection: 'jobs', docId: id, kind: 'create' }
       );
-      await logActivity(
+
+      void logActivity(
         id,
-        payload.clientName,
+        newJob.clientName,
         'Job created',
-        `Created ${payload.clientName}${payload.jobTitle ? ` — ${payload.jobTitle}` : ''}`
+        `Created ${newJob.clientName}${newJob.jobTitle ? ` — ${newJob.jobTitle}` : ''}`
       );
-      if (payload.reminderAt) {
-        await createReminder({
-          title: `Follow up: ${payload.clientName}`,
-          description: payload.jobTitle || 'Scheduled job reminder',
+
+      if (newJob.reminderAt) {
+        void createReminder({
+          title: `Follow up: ${newJob.clientName}`,
+          description: newJob.jobTitle || 'Scheduled job reminder',
           type: 'Starting a project',
           jobId: safeJobIdForReminder,
-          jobName: payload.clientName,
-          triggerAt: payload.reminderAt,
+          jobName: newJob.clientName,
+          triggerAt: newJob.reminderAt,
         });
       }
-      showToast({ type: 'success', title: `Added "${payload.clientName}"` });
+
+      showToast({ type: 'success', title: `Added "${newJob.clientName}"` });
       return id;
     },
-    [user, runOfflineWrite, logActivity, createReminder, showToast]
+    [activeUid, commitLocalMutation, logActivity, createReminder, showToast]
   );
 
   const updateJob = useCallback(
@@ -1196,11 +1699,11 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       patch: Partial<Job>,
       activityDetail?: { action: string; detail: string }
     ) => {
-      if (!user || !isValidDocId(jobId)) return;
-      const existingJob = jobsRef.current.find((j) => j.id === jobId);
-      const path = `users/${user.uid}/jobs/${jobId}`;
+      if (!activeUid || !isValidDocId(jobId)) return;
+      const existingJob = workspaceRef.current.jobs.find((j) => j.id === jobId);
+      if (!existingJob) return;
 
-      const cleanPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+      const cleanPatch: Record<string, unknown> = {};
       if (patch.clientName !== undefined) cleanPatch.clientName = clampString(patch.clientName, 160) || 'Untitled Client';
       if (patch.jobTitle !== undefined) cleanPatch.jobTitle = clampString(patch.jobTitle, 200);
       if (patch.description !== undefined) cleanPatch.description = clampString(patch.description, 4000);
@@ -1225,36 +1728,54 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (patch.attachments !== undefined) cleanPatch.attachments = sanitizeAttachments(patch.attachments);
       if (patch.payment !== undefined) cleanPatch.payment = sanitizePayment(patch.payment);
 
-      await runOfflineWrite(OperationType.UPDATE, path, () =>
-        updateDoc(doc(db, 'users', user.uid, 'jobs', jobId), cleanPatch)
+      const updatedJob: Job = {
+        ...existingJob,
+        ...(cleanPatch as Partial<Job>),
+        updatedAtMs: Date.now(),
+      };
+
+      setJobs((prev) => prev.map((j) => (j.id === jobId ? updatedJob : j)));
+      commitLocalMutation(
+        (prev) => ({
+          ...prev,
+          jobs: prev.jobs.map((j) => (j.id === jobId ? updatedJob : j)),
+        }),
+        { collection: 'jobs', docId: jobId, kind: 'update', patch: cleanPatch }
       );
-      if (activityDetail && existingJob) {
-        await logActivity(
+
+      if (activityDetail) {
+        void logActivity(
           jobId,
-          (cleanPatch.clientName as string) || existingJob.clientName,
+          updatedJob.clientName,
           activityDetail.action,
           activityDetail.detail
         );
       }
     },
-    [user, runOfflineWrite, logActivity]
+    [activeUid, commitLocalMutation, logActivity]
   );
 
   const deleteJob = useCallback(
     async (jobId: string) => {
-      if (!user || !isValidDocId(jobId)) return;
-      const target = jobsRef.current.find((j) => j.id === jobId);
-      const path = `users/${user.uid}/jobs/${jobId}`;
-      await runOfflineWrite(OperationType.DELETE, path, () =>
-        deleteDoc(doc(db, 'users', user.uid, 'jobs', jobId))
+      if (!activeUid || !isValidDocId(jobId)) return;
+      const target = workspaceRef.current.jobs.find((j) => j.id === jobId);
+
+      setJobs((prev) => prev.filter((j) => j.id !== jobId));
+      commitLocalMutation(
+        (prev) => ({
+          ...prev,
+          jobs: prev.jobs.filter((j) => j.id !== jobId),
+        }),
+        { collection: 'jobs', docId: jobId, kind: 'delete' }
       );
+
       if (selectedJobId === jobId) setSelectedJobId(null);
       showToast({
         type: 'info',
         title: `Deleted "${target?.clientName || 'job'}"`,
       });
     },
-    [user, selectedJobId, runOfflineWrite, showToast]
+    [activeUid, selectedJobId, commitLocalMutation, showToast]
   );
 
   const duplicateJob = useCallback(
@@ -1292,43 +1813,50 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const createTask = useCallback(
     async (input: Partial<QuickTask> & { title: string }) => {
-      if (!user) return '';
+      if (!activeUid) return '';
       const id = isValidDocId(input.id) ? input.id : generateId('tsk');
-      const path = `users/${user.uid}/tasks/${id}`;
-      await runOfflineWrite(OperationType.CREATE, path, () =>
-        setDoc(doc(db, 'users', user.uid, 'tasks', id), {
-          id,
-          uid: user.uid,
-          title: clampString(input.title, 240) || 'Untitled Task',
-          category: clampString(input.category || 'Personal', 60) || 'Personal',
-          priority: sanitizePriority(input.priority),
-          completed: Boolean(input.completed),
-          deadline: clampString(input.deadline || '', 40),
-          reminderAt: clampString(input.reminderAt || '', 40),
-          notes: clampString(input.notes || '', 2000),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        })
+      const now = Date.now();
+      const newTask: QuickTask = {
+        id,
+        uid: activeUid,
+        title: clampString(input.title, 240) || 'Untitled Task',
+        category: clampString(input.category || 'Personal', 60) || 'Personal',
+        priority: sanitizePriority(input.priority),
+        completed: Boolean(input.completed),
+        deadline: clampString(input.deadline || '', 40),
+        reminderAt: clampString(input.reminderAt || '', 40),
+        notes: clampString(input.notes || '', 2000),
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+
+      setTasks((prev) => [newTask, ...prev]);
+      commitLocalMutation(
+        (prev) => ({ ...prev, tasks: [newTask, ...prev.tasks] }),
+        { collection: 'tasks', docId: id, kind: 'create' }
       );
-      if (input.reminderAt) {
-        await createReminder({
-          title: clampString(input.title, 200),
+
+      if (newTask.reminderAt) {
+        void createReminder({
+          title: clampString(newTask.title, 200),
           description: 'Quick task reminder',
           type: 'Completing a task',
-          triggerAt: input.reminderAt,
+          triggerAt: newTask.reminderAt,
         });
       }
       showToast({ type: 'success', title: 'Quick task added' });
       return id;
     },
-    [user, runOfflineWrite, createReminder, showToast]
+    [activeUid, commitLocalMutation, createReminder, showToast]
   );
 
   const updateTask = useCallback(
     async (taskId: string, patch: Partial<QuickTask>) => {
-      if (!user || !isValidDocId(taskId)) return;
-      const path = `users/${user.uid}/tasks/${taskId}`;
-      const cleanPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+      if (!activeUid || !isValidDocId(taskId)) return;
+      const existing = workspaceRef.current.tasks.find((t) => t.id === taskId);
+      if (!existing) return;
+
+      const cleanPatch: Record<string, unknown> = {};
       if (patch.title !== undefined) cleanPatch.title = clampString(patch.title, 240) || 'Untitled Task';
       if (patch.category !== undefined) cleanPatch.category = clampString(patch.category, 60) || 'Personal';
       if (patch.priority !== undefined) cleanPatch.priority = sanitizePriority(patch.priority);
@@ -1337,22 +1865,31 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (patch.reminderAt !== undefined) cleanPatch.reminderAt = clampString(patch.reminderAt, 40);
       if (patch.notes !== undefined) cleanPatch.notes = clampString(patch.notes, 2000);
 
-      await runOfflineWrite(OperationType.UPDATE, path, () =>
-        updateDoc(doc(db, 'users', user.uid, 'tasks', taskId), cleanPatch)
+      const updated: QuickTask = {
+        ...existing,
+        ...(cleanPatch as Partial<QuickTask>),
+        updatedAtMs: Date.now(),
+      };
+
+      setTasks((prev) => prev.map((t) => (t.id === taskId ? updated : t)));
+      commitLocalMutation(
+        (prev) => ({ ...prev, tasks: prev.tasks.map((t) => (t.id === taskId ? updated : t)) }),
+        { collection: 'tasks', docId: taskId, kind: 'update', patch: cleanPatch }
       );
     },
-    [user, runOfflineWrite]
+    [activeUid, commitLocalMutation]
   );
 
   const deleteTask = useCallback(
     async (taskId: string) => {
-      if (!user || !isValidDocId(taskId)) return;
-      const path = `users/${user.uid}/tasks/${taskId}`;
-      await runOfflineWrite(OperationType.DELETE, path, () =>
-        deleteDoc(doc(db, 'users', user.uid, 'tasks', taskId))
+      if (!activeUid || !isValidDocId(taskId)) return;
+      setTasks((prev) => prev.filter((t) => t.id !== taskId));
+      commitLocalMutation(
+        (prev) => ({ ...prev, tasks: prev.tasks.filter((t) => t.id !== taskId) }),
+        { collection: 'tasks', docId: taskId, kind: 'delete' }
       );
     },
-    [user, runOfflineWrite]
+    [activeUid, commitLocalMutation]
   );
 
   const convertTaskToJob = useCallback(
@@ -1376,45 +1913,52 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const createNote = useCallback(
     async (input: Partial<StickyNote>) => {
-      if (!user) return '';
+      if (!activeUid) return '';
       const id = isValidDocId(input.id) ? input.id : generateId('nte');
-      const path = `users/${user.uid}/notes/${id}`;
       const orderNum = Number(input.order);
-      await runOfflineWrite(OperationType.CREATE, path, () =>
-        setDoc(doc(db, 'users', user.uid, 'notes', id), {
-          id,
-          uid: user.uid,
-          title: clampString(input.title || '', 160),
-          content: clampString(input.content || '', 5000),
-          color: sanitizeStickyColor(input.color),
-          pinned: Boolean(input.pinned),
-          archived: Boolean(input.archived),
-          completed: Boolean(input.completed),
-          reminderAt: clampString(input.reminderAt || '', 40),
-          order: Number.isFinite(orderNum) ? orderNum : Date.now(),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        })
+      const now = Date.now();
+      const newNote: StickyNote = {
+        id,
+        uid: activeUid,
+        title: clampString(input.title || '', 160),
+        content: clampString(input.content || '', 5000),
+        color: sanitizeStickyColor(input.color),
+        pinned: Boolean(input.pinned),
+        archived: Boolean(input.archived),
+        completed: Boolean(input.completed),
+        reminderAt: clampString(input.reminderAt || '', 40),
+        order: Number.isFinite(orderNum) ? orderNum : now,
+        createdAtMs: now,
+        updatedAtMs: now,
+      };
+
+      setNotes((prev) => [newNote, ...prev]);
+      commitLocalMutation(
+        (prev) => ({ ...prev, notes: [newNote, ...prev.notes] }),
+        { collection: 'notes', docId: id, kind: 'create' }
       );
-      if (input.reminderAt) {
-        await createReminder({
-          title: clampString(input.title || input.content || 'Sticky Note Reminder', 200),
-          description: clampString(input.content || '', 500),
+
+      if (newNote.reminderAt) {
+        void createReminder({
+          title: clampString(newNote.title || newNote.content || 'Sticky Note Reminder', 200),
+          description: clampString(newNote.content || '', 500),
           type: 'Custom activity',
-          triggerAt: input.reminderAt,
+          triggerAt: newNote.reminderAt,
         });
       }
       showToast({ type: 'success', title: 'Sticky note saved' });
       return id;
     },
-    [user, runOfflineWrite, createReminder, showToast]
+    [activeUid, commitLocalMutation, createReminder, showToast]
   );
 
   const updateNote = useCallback(
     async (noteId: string, patch: Partial<StickyNote>) => {
-      if (!user || !isValidDocId(noteId)) return;
-      const path = `users/${user.uid}/notes/${noteId}`;
-      const cleanPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+      if (!activeUid || !isValidDocId(noteId)) return;
+      const existing = workspaceRef.current.notes.find((n) => n.id === noteId);
+      if (!existing) return;
+
+      const cleanPatch: Record<string, unknown> = {};
       if (patch.title !== undefined) cleanPatch.title = clampString(patch.title, 160);
       if (patch.content !== undefined) cleanPatch.content = clampString(patch.content, 5000);
       if (patch.color !== undefined) cleanPatch.color = sanitizeStickyColor(patch.color);
@@ -1427,22 +1971,31 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         cleanPatch.order = Number.isFinite(orderNum) ? orderNum : 0;
       }
 
-      await runOfflineWrite(OperationType.UPDATE, path, () =>
-        updateDoc(doc(db, 'users', user.uid, 'notes', noteId), cleanPatch)
+      const updated: StickyNote = {
+        ...existing,
+        ...(cleanPatch as Partial<StickyNote>),
+        updatedAtMs: Date.now(),
+      };
+
+      setNotes((prev) => prev.map((n) => (n.id === noteId ? updated : n)));
+      commitLocalMutation(
+        (prev) => ({ ...prev, notes: prev.notes.map((n) => (n.id === noteId ? updated : n)) }),
+        { collection: 'notes', docId: noteId, kind: 'update', patch: cleanPatch }
       );
     },
-    [user, runOfflineWrite]
+    [activeUid, commitLocalMutation]
   );
 
   const deleteNote = useCallback(
     async (noteId: string) => {
-      if (!user || !isValidDocId(noteId)) return;
-      const path = `users/${user.uid}/notes/${noteId}`;
-      await runOfflineWrite(OperationType.DELETE, path, () =>
-        deleteDoc(doc(db, 'users', user.uid, 'notes', noteId))
+      if (!activeUid || !isValidDocId(noteId)) return;
+      setNotes((prev) => prev.filter((n) => n.id !== noteId));
+      commitLocalMutation(
+        (prev) => ({ ...prev, notes: prev.notes.filter((n) => n.id !== noteId) }),
+        { collection: 'notes', docId: noteId, kind: 'delete' }
       );
     },
-    [user, runOfflineWrite]
+    [activeUid, commitLocalMutation]
   );
 
   const convertNoteToJob = useCallback(
@@ -1462,9 +2015,11 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const updateReminder = useCallback(
     async (reminderId: string, patch: Partial<Reminder>) => {
-      if (!user || !isValidDocId(reminderId)) return;
-      const path = `users/${user.uid}/reminders/${reminderId}`;
-      const cleanPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+      if (!activeUid || !isValidDocId(reminderId)) return;
+      const existing = workspaceRef.current.reminders.find((r) => r.id === reminderId);
+      if (!existing) return;
+
+      const cleanPatch: Record<string, unknown> = {};
       if (patch.title !== undefined) cleanPatch.title = clampString(patch.title, 200) || 'Reminder';
       if (patch.description !== undefined) cleanPatch.description = clampString(patch.description, 1000);
       if (patch.type !== undefined) cleanPatch.type = clampString(patch.type, 60);
@@ -1479,29 +2034,37 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (patch.snoozedUntil !== undefined) cleanPatch.snoozedUntil = clampString(patch.snoozedUntil, 50);
       if (patch.completed !== undefined) cleanPatch.completed = Boolean(patch.completed);
 
-      await runOfflineWrite(OperationType.UPDATE, path, () =>
-        updateDoc(doc(db, 'users', user.uid, 'reminders', reminderId), cleanPatch)
+      const updated: Reminder = {
+        ...existing,
+        ...(cleanPatch as Partial<Reminder>),
+        updatedAtMs: Date.now(),
+      };
+
+      setReminders((prev) => prev.map((r) => (r.id === reminderId ? updated : r)));
+      commitLocalMutation(
+        (prev) => ({ ...prev, reminders: prev.reminders.map((r) => (r.id === reminderId ? updated : r)) }),
+        { collection: 'reminders', docId: reminderId, kind: 'update', patch: cleanPatch }
       );
     },
-    [user, runOfflineWrite]
+    [activeUid, commitLocalMutation]
   );
 
   const deleteReminder = useCallback(
     async (reminderId: string) => {
-      if (!user || !isValidDocId(reminderId)) return;
-      const path = `users/${user.uid}/reminders/${reminderId}`;
-      await runOfflineWrite(OperationType.DELETE, path, () =>
-        deleteDoc(doc(db, 'users', user.uid, 'reminders', reminderId))
+      if (!activeUid || !isValidDocId(reminderId)) return;
+      setReminders((prev) => prev.filter((r) => r.id !== reminderId));
+      commitLocalMutation(
+        (prev) => ({ ...prev, reminders: prev.reminders.filter((r) => r.id !== reminderId) }),
+        { collection: 'reminders', docId: reminderId, kind: 'delete' }
       );
     },
-    [user, runOfflineWrite]
+    [activeUid, commitLocalMutation]
   );
 
   const snoozeReminder = useCallback(
     async (reminder: Reminder, minutes: number) => {
       let targetDate: Date;
       if (minutes === -1) {
-        // Tomorrow morning 9:00 AM
         const tomorrow = new Date();
         tomorrow.setDate(tomorrow.getDate() + 1);
         tomorrow.setHours(9, 0, 0, 0);
@@ -1509,9 +2072,12 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       } else {
         targetDate = new Date(Date.now() + minutes * 60 * 1000);
       }
+      const isDayRecurring =
+        reminder.repeatEnabled && isDayBasedRecurrence(reminder.repeatIntervalMinutes);
+
       await updateReminder(reminder.id, {
         snoozedUntil: targetDate.toISOString(),
-        triggerAt: targetDate.toISOString(),
+        ...(isDayRecurring ? {} : { triggerAt: targetDate.toISOString() }),
       });
       showToast({
         type: 'info',
@@ -1523,36 +2089,67 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const completeReminder = useCallback(
-    async (reminder: Reminder) => {
+    async (reminder: Reminder, endSeries = false) => {
+      if (!endSeries && reminder.repeatEnabled && isDayBasedRecurrence(reminder.repeatIntervalMinutes)) {
+        const nextIso = computeNextRecurrenceIso(
+          reminder.triggerAt,
+          reminder.repeatIntervalMinutes
+        );
+        await updateReminder(reminder.id, {
+          triggerAt: nextIso,
+          snoozedUntil: '',
+          completed: false,
+        });
+        showToast({
+          type: 'success',
+          title: 'Scheduled next occurrence',
+          description: formatDateTimeValue(
+            nextIso,
+            preferences.dateFormat,
+            preferences.timeFormat
+          ),
+        });
+        return;
+      }
+
       await updateReminder(reminder.id, {
         completed: true,
         repeatEnabled: false,
+        snoozedUntil: '',
       });
       showToast({ type: 'success', title: 'Reminder marked done' });
     },
-    [updateReminder, showToast]
+    [updateReminder, showToast, preferences.dateFormat, preferences.timeFormat]
+  );
+
+  const handleAdvanceRecurring = useCallback(
+    (reminder: Reminder, nextTriggerAt: string, clearSnoozeOnly: boolean) => {
+      void updateReminder(reminder.id, {
+        snoozedUntil: '',
+        ...(clearSnoozeOnly ? {} : { triggerAt: nextTriggerAt }),
+      });
+    },
+    [updateReminder]
   );
 
   const revokeDevice = useCallback(
     async (deviceId: string) => {
-      if (!user || !isValidDocId(deviceId)) return;
-      const path = `users/${user.uid}/devices/${deviceId}`;
-      await runOfflineWrite(OperationType.UPDATE, path, () =>
-        updateDoc(doc(db, 'users', user.uid, 'devices', deviceId), {
-          revoked: true,
-          updatedAt: serverTimestamp(),
-        })
+      if (!activeUid || !isValidDocId(deviceId)) return;
+      setDevices((prev) => prev.filter((d) => d.id !== deviceId));
+      commitLocalMutation(
+        (prev) => ({ ...prev, devices: prev.devices.filter((d) => d.id !== deviceId) }),
+        { collection: 'devices', docId: deviceId, kind: 'update', patch: { revoked: true } }
       );
       showToast({ type: 'info', title: 'Device session removed from list' });
       if (deviceId === deviceInfo.deviceId) {
-        await firebaseSignOut(auth);
+        await signOut();
       }
     },
-    [user, deviceInfo.deviceId, runOfflineWrite, showToast]
+    [activeUid, deviceInfo.deviceId, commitLocalMutation, showToast, signOut]
   );
 
   const exportBackupJSON = useCallback(async () => {
-    if (!user) return;
+    if (!activeUid) return;
     const payload = {
       app: 'TemPad',
       schemaVersion: 1,
@@ -1591,13 +2188,13 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     await updatePreferences({ lastBackupAt: new Date().toISOString() });
     showToast({ type: 'success', title: 'Backup exported', description: 'Saved JSON backup file.' });
-  }, [user, profile, preferences, jobs, tasks, notes, reminders, updatePreferences, showToast]);
+  }, [activeUid, profile, preferences, jobs, tasks, notes, reminders, updatePreferences, showToast]);
 
   const importBackupJSON = useCallback(
     async (jsonText: string, mode: 'merge' | 'replace') => {
-      if (!user) throw new Error('Not authenticated');
+      if (!activeUid) throw new Error('Not authenticated');
       if (jsonText.length > MAX_BACKUP_TEXT_CHARS) {
-        throw new Error('Backup file exceeds the 5 MB safety limit.');
+        throw new Error('Backup file exceeds the 25 MB safety limit.');
       }
 
       const parsed = safeParseJson<Record<string, unknown>>(jsonText);
@@ -1606,20 +2203,32 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       if (mode === 'replace') {
-        // Delete existing collections safely in chunks under Firestore's 500-op batch limit
-        const collections = ['jobs', 'tasks', 'notes', 'reminders'] as const;
-        for (const colName of collections) {
-          const snap = await getDocs(
-            query(collection(db, 'users', user.uid, colName), where('uid', '==', user.uid))
-          );
-          for (let i = 0; i < snap.docs.length; i += 400) {
-            const batch = writeBatch(db);
-            snap.docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
-            await runOfflineWrite(OperationType.DELETE, `users/${user.uid}/${colName}`, () =>
-              batch.commit()
-            );
-          }
+        const current = workspaceRef.current;
+        let nextOps = [...current.pendingOps];
+        for (const j of current.jobs) {
+          nextOps = enqueueSyncOp(nextOps, { collection: 'jobs', docId: j.id, kind: 'delete' });
         }
+        for (const t of current.tasks) {
+          nextOps = enqueueSyncOp(nextOps, { collection: 'tasks', docId: t.id, kind: 'delete' });
+        }
+        for (const n of current.notes) {
+          nextOps = enqueueSyncOp(nextOps, { collection: 'notes', docId: n.id, kind: 'delete' });
+        }
+        for (const r of current.reminders) {
+          nextOps = enqueueSyncOp(nextOps, { collection: 'reminders', docId: r.id, kind: 'delete' });
+        }
+        setJobs([]);
+        setTasks([]);
+        setNotes([]);
+        setReminders([]);
+        persistWorkspace(activeUid, {
+          ...current,
+          jobs: [],
+          tasks: [],
+          notes: [],
+          reminders: [],
+          pendingOps: nextOps,
+        });
       }
 
       let importedCount = 0;
@@ -1645,7 +2254,7 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         );
       }
 
-      for (const rawJob of parsed.jobs.slice(0, MAX_IMPORT_ITEMS_PER_COLLECTION)) {
+      for (const rawJob of parsed.jobs) {
         if (!rawJob || typeof rawJob !== 'object') continue;
         const j = rawJob as Partial<Job>;
         const clientName = clampString(j.clientName, 160);
@@ -1676,7 +2285,7 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       if (Array.isArray(parsed.tasks)) {
-        for (const rawTask of parsed.tasks.slice(0, MAX_IMPORT_ITEMS_PER_COLLECTION)) {
+        for (const rawTask of parsed.tasks) {
           if (!rawTask || typeof rawTask !== 'object') continue;
           const t = rawTask as Partial<QuickTask>;
           const title = clampString(t.title, 240);
@@ -1696,7 +2305,7 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       if (Array.isArray(parsed.notes)) {
-        for (const rawNote of parsed.notes.slice(0, MAX_IMPORT_ITEMS_PER_COLLECTION)) {
+        for (const rawNote of parsed.notes) {
           if (!rawNote || typeof rawNote !== 'object') continue;
           const n = rawNote as Partial<StickyNote>;
           await createNote({
@@ -1715,7 +2324,7 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       if (Array.isArray(parsed.reminders)) {
-        for (const rawRem of parsed.reminders.slice(0, MAX_IMPORT_ITEMS_PER_COLLECTION)) {
+        for (const rawRem of parsed.reminders) {
           if (!rawRem || typeof rawRem !== 'object') continue;
           const r = rawRem as Partial<Reminder>;
           const title = clampString(r.title, 200);
@@ -1745,7 +2354,7 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       });
       return { importedCount };
     },
-    [user, updatePreferences, createJob, createTask, createNote, createReminder, showToast]
+    [activeUid, persistWorkspace, updatePreferences, createJob, createTask, createNote, createReminder, showToast]
   );
 
   const clearLocalCache = useCallback(async () => {
@@ -1763,8 +2372,24 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, [showToast]);
 
   const deleteAccountAndData = useCallback(async () => {
-    if (!user) return;
-    if (!navigator.onLine) {
+    if (!activeUid) return;
+    if (isLocalOfflineSession) {
+      await deleteWorkspaceSnapshot(activeUid);
+      setStoredSessionUser(null);
+      setSessionUser(null);
+      setProfile(null);
+      setJobs([]);
+      setTasks([]);
+      setNotes([]);
+      setReminders([]);
+      setActivity([]);
+      setDevices([]);
+      setPendingOps([]);
+      showToast({ type: 'info', title: 'Local workspace data cleared' });
+      return;
+    }
+
+    if (!navigator.onLine || !firebaseUser) {
       showToast({
         type: 'warning',
         title: 'Internet connection required',
@@ -1772,7 +2397,7 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       });
       return;
     }
-    const uid = user.uid;
+    const uid = firebaseUser.uid;
     const subcollections = ['jobs', 'tasks', 'notes', 'reminders', 'activity', 'devices', 'preferences'] as const;
     try {
       for (const sub of subcollections) {
@@ -1786,25 +2411,35 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
       }
       await deleteDoc(doc(db, 'users', uid));
-      writeStoredValue(LAST_SYNC_KEY(uid), null);
-      writeStoredValue(PENDING_QUEUE_KEY(uid), null);
+      await deleteWorkspaceSnapshot(uid);
+      setStoredSessionUser(null);
+      setSessionUser(null);
       await firebaseSignOut(auth);
       showToast({ type: 'info', title: 'Account data deleted' });
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `users/${uid}`);
+      console.error('Account deletion error:', err);
+      showToast({
+        type: 'error',
+        title: 'Could not delete account data',
+        description: 'Please check your connection and try again.',
+      });
     }
-  }, [user, showToast]);
+  }, [activeUid, isLocalOfflineSession, firebaseUser, showToast]);
 
   const notifications = useReminderNotifications(
     reminders,
     preferences,
-    Boolean(user && profile?.onboardingComplete)
+    Boolean(activeUser && (profile?.onboardingComplete || isLocalOfflineSession)),
+    handleAdvanceRecurring
   );
 
-  const needsOnboarding = Boolean(user && profileLoaded && !profile?.onboardingComplete);
+  const needsOnboarding = Boolean(
+    activeUser && !isLocalOfflineSession && profileLoaded && !profile?.onboardingComplete
+  );
 
   const value: TemPadContextValue = {
-    user,
+    user: activeUser,
+    isLocalOfflineSession,
     authLoading,
     authError,
     dataLoading,
@@ -1815,7 +2450,7 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     isOnline,
     syncStatus,
     hasPendingSync,
-    syncErrorMessage,
+    syncErrorMessage: null,
     retrySync,
     lastSyncedAt,
     jobs,
@@ -1835,6 +2470,7 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     showToast,
     dismissToast,
     signInWithGoogle,
+    enterOfflineWorkspace,
     signOut,
     saveOnboardingProfile,
     updateProfile,

@@ -1,23 +1,33 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Bell,
   BellOff,
   CheckCircle2,
   Clock,
   Edit3,
+  Layers,
+  Music,
   Plus,
   Repeat,
   Trash2,
+  Upload,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { useTemPad } from '../context/TemPadContext';
 import {
+  formatRecurrenceLabel,
+  getRecurrenceDays,
+  isDayBasedRecurrence,
   REMINDER_TYPES,
   REPEAT_INTERVALS,
+  RINGTONE_PATTERNS,
   SNOOZE_OPTIONS,
   type Reminder,
+  type RingtonePattern,
 } from '../types/tempad';
-import { formatDateTimeValue } from '../utils/formatters';
+import { formatDateTimeValue, formatTimeValue } from '../utils/formatters';
 
 interface ReminderModalProps {
   open: boolean;
@@ -26,13 +36,44 @@ interface ReminderModalProps {
   onClose: () => void;
 }
 
+type RecurrenceMode = 'none' | 'daily' | 'weekly' | 'custom_days' | 'intraday' | 'custom_minutes';
+
+function deriveInitialRecurrence(mins: number): {
+  mode: RecurrenceMode;
+  days: string;
+  intradayMins: string;
+  customMins: string;
+} {
+  if (!mins || mins <= 0) {
+    return { mode: 'none', days: '3', intradayMins: '60', customMins: '45' };
+  }
+  if (mins === 1440) {
+    return { mode: 'daily', days: '1', intradayMins: '60', customMins: '45' };
+  }
+  if (mins === 10080) {
+    return { mode: 'weekly', days: '7', intradayMins: '60', customMins: '45' };
+  }
+  if (isDayBasedRecurrence(mins)) {
+    return {
+      mode: 'custom_days',
+      days: String(getRecurrenceDays(mins)),
+      intradayMins: '60',
+      customMins: '45',
+    };
+  }
+  if ([30, 60, 120, 180, 360].includes(mins)) {
+    return { mode: 'intraday', days: '3', intradayMins: String(mins), customMins: String(mins) };
+  }
+  return { mode: 'custom_minutes', days: '3', intradayMins: '60', customMins: String(mins) };
+}
+
 export const ReminderModal: React.FC<ReminderModalProps> = ({
   open,
   editingReminder,
   prefill,
   onClose,
 }) => {
-  const { jobs, createReminder, updateReminder, showToast } = useTemPad();
+  const { jobs, preferences, createReminder, updateReminder, showToast } = useTemPad();
 
   const defaultDateTime = () => {
     const d = new Date(Date.now() + 60 * 60 * 1000);
@@ -48,6 +89,10 @@ export const ReminderModal: React.FC<ReminderModalProps> = ({
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
   };
 
+  const initialRec = deriveInitialRecurrence(
+    editingReminder?.repeatEnabled ? editingReminder.repeatIntervalMinutes : 0
+  );
+
   const [title, setTitle] = useState(
     editingReminder?.title || prefill?.title || ''
   );
@@ -59,20 +104,41 @@ export const ReminderModal: React.FC<ReminderModalProps> = ({
   const [triggerAt, setTriggerAt] = useState(
     editingReminder?.triggerAt ? toLocalInput(editingReminder.triggerAt) : defaultDateTime()
   );
-  const [repeatChoice, setRepeatChoice] = useState<string>(() => {
-    const mins = editingReminder?.repeatIntervalMinutes || 0;
-    if (mins === 0) return '0';
-    if ([30, 60, 120, 180, 360].includes(mins)) return String(mins);
-    return 'custom';
-  });
-  const [customRepeatMins, setCustomRepeatMins] = useState(
-    String(editingReminder?.repeatIntervalMinutes || 45)
-  );
+  const [recurrenceMode, setRecurrenceMode] = useState<RecurrenceMode>(initialRec.mode);
+  const [customDays, setCustomDays] = useState(initialRec.days);
+  const [intradayMins, setIntradayMins] = useState(initialRec.intradayMins);
+  const [customRepeatMins, setCustomRepeatMins] = useState(initialRec.customMins);
   const [saving, setSaving] = useState(false);
 
   if (!open) return null;
 
   const activeJobs = jobs.filter((j) => !j.archived);
+
+  const computeIntervalMinutes = (): number => {
+    switch (recurrenceMode) {
+      case 'none':
+        return 0;
+      case 'daily':
+        return 1440;
+      case 'weekly':
+        return 10080;
+      case 'custom_days': {
+        const d = Math.min(30, Math.max(1, Math.round(Number(customDays) || 2)));
+        return d * 1440;
+      }
+      case 'intraday':
+        return Number(intradayMins) || 60;
+      case 'custom_minutes':
+        return Math.min(1439, Math.max(5, Math.round(Number(customRepeatMins) || 30)));
+      default:
+        return 0;
+    }
+  };
+
+  const previewTimeStr = triggerAt
+    ? formatTimeValue(new Date(triggerAt), preferences.timeFormat)
+    : '';
+  const previewMins = computeIntervalMinutes();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -80,11 +146,7 @@ export const ReminderModal: React.FC<ReminderModalProps> = ({
     setSaving(true);
     try {
       const linkedJob = activeJobs.find((j) => j.id === jobId);
-      const repeatMins =
-        repeatChoice === 'custom'
-          ? Math.max(5, Number(customRepeatMins) || 30)
-          : Number(repeatChoice) || 0;
-
+      const repeatMins = computeIntervalMinutes();
       const isoTrigger = new Date(triggerAt).toISOString();
 
       if (editingReminder) {
@@ -120,8 +182,8 @@ export const ReminderModal: React.FC<ReminderModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-      <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
+      <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] shadow-2xl overflow-hidden my-auto">
         <div className="flex items-center justify-between px-5 py-4 border-b border-[#DCE3DE] dark:border-[#343B36]">
           <h2 className="font-display text-base font-bold text-[#18211B] dark:text-[#F2F5F2]">
             {editingReminder ? 'Edit Reminder' : 'Schedule Reminder'}
@@ -192,7 +254,7 @@ export const ReminderModal: React.FC<ReminderModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-[#65716A] dark:text-[#A5ADA7] mb-1">
-                Date &amp; Time *
+                Start Date &amp; Listed Time *
               </label>
               <input
                 type="datetime-local"
@@ -205,24 +267,64 @@ export const ReminderModal: React.FC<ReminderModalProps> = ({
 
             <div>
               <label className="block text-xs font-medium text-[#65716A] dark:text-[#A5ADA7] mb-1">
-                Repeat Alert Interval
+                Recurring Schedule
               </label>
               <select
-                value={repeatChoice}
-                onChange={(e) => setRepeatChoice(e.target.value)}
+                value={recurrenceMode}
+                onChange={(e) => setRecurrenceMode(e.target.value as RecurrenceMode)}
                 className="w-full rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-3 py-2 text-xs text-[#18211B] dark:text-[#F2F5F2]"
               >
-                {REPEAT_INTERVALS.map((ri) => (
-                  <option key={ri.minutes} value={String(ri.minutes)}>
-                    {ri.label}
-                  </option>
-                ))}
-                <option value="custom">Custom interval (minutes)</option>
+                <option value="none">One-time (Do not repeat)</option>
+                <option value="daily">Daily (same time every day)</option>
+                <option value="weekly">Weekly (same day &amp; time)</option>
+                <option value="custom_days">Every N days (same time)</option>
+                <option value="intraday">Repeat within day (hours/mins)</option>
+                <option value="custom_minutes">Custom minutes interval</option>
               </select>
             </div>
           </div>
 
-          {repeatChoice === 'custom' && (
+          {recurrenceMode === 'custom_days' && (
+            <div>
+              <label className="block text-xs font-medium text-[#65716A] dark:text-[#A5ADA7] mb-1">
+                Repeat Every (Number of Days, 1–30)
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min={1}
+                  max={30}
+                  value={customDays}
+                  onChange={(e) => setCustomDays(e.target.value)}
+                  className="w-28 rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-3 py-2 text-xs font-mono-num text-[#18211B] dark:text-[#F2F5F2]"
+                />
+                <span className="text-xs text-[#65716A] dark:text-[#A5ADA7]">
+                  days at {previewTimeStr || 'the listed time'}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {recurrenceMode === 'intraday' && (
+            <div>
+              <label className="block text-xs font-medium text-[#65716A] dark:text-[#A5ADA7] mb-1">
+                Intra-Day Alert Interval
+              </label>
+              <select
+                value={intradayMins}
+                onChange={(e) => setIntradayMins(e.target.value)}
+                className="w-full rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-3 py-2 text-xs text-[#18211B] dark:text-[#F2F5F2]"
+              >
+                {REPEAT_INTERVALS.filter((r) => r.minutes > 0).map((ri) => (
+                  <option key={ri.minutes} value={String(ri.minutes)}>
+                    {ri.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {recurrenceMode === 'custom_minutes' && (
             <div>
               <label className="block text-xs font-medium text-[#65716A] dark:text-[#A5ADA7] mb-1">
                 Custom Repeat Every (Minutes)
@@ -230,11 +332,22 @@ export const ReminderModal: React.FC<ReminderModalProps> = ({
               <input
                 type="number"
                 min={5}
-                max={43200}
+                max={1439}
                 value={customRepeatMins}
                 onChange={(e) => setCustomRepeatMins(e.target.value)}
                 className="w-full rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-3 py-2 text-xs font-mono-num text-[#18211B] dark:text-[#F2F5F2]"
               />
+            </div>
+          )}
+
+          {previewMins > 0 && (
+            <div className="rounded-xl bg-[#299E49]/8 dark:bg-[#62E66B]/10 border border-[#299E49]/25 dark:border-[#62E66B]/25 px-3 py-2 text-xs text-[#299E49] dark:text-[#62E66B] flex items-center gap-2">
+              <Repeat className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                {isDayBasedRecurrence(previewMins)
+                  ? `Repeats ${formatRecurrenceLabel(previewMins)} (${previewTimeStr || 'listed time'}).`
+                  : `Alerts ${formatRecurrenceLabel(previewMins).toLowerCase()} until marked done.`}
+              </span>
             </div>
           )}
 
@@ -293,11 +406,13 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
     deleteReminder,
     setActiveView,
     setSelectedJobId,
+    showToast,
   } = useTemPad();
 
   const [tab, setTab] = useState<'active' | 'completed'>('active');
   const [customSnoozeId, setCustomSnoozeId] = useState<string | null>(null);
   const [customSnoozeMins, setCustomSnoozeMins] = useState('45');
+  const audioInputRef = useRef<HTMLInputElement>(null);
 
   const activeList = reminders
     .filter((r) => !r.completed)
@@ -309,6 +424,26 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
 
   const list = tab === 'active' ? activeList : completedList;
 
+  const handleUploadRingtone = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const res = await notifications.uploadCustomRingtone(file);
+    if (res.ok) {
+      showToast({
+        type: 'success',
+        title: 'Custom ringtone saved',
+        description: file.name,
+      });
+    } else {
+      showToast({
+        type: 'error',
+        title: 'Could not use audio file',
+        description: res.error,
+      });
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -317,7 +452,7 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
             Reminders &amp; Alerts
           </h1>
           <p className="mt-1 text-xs text-[#65716A] dark:text-[#A5ADA7]">
-            Sync reminder schedules across devices with local browser notification delivery.
+            Recurring schedules, device ringtone alarms, full-screen pop-ups, and desktop/mobile notifications.
           </p>
         </div>
 
@@ -331,37 +466,239 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
         </button>
       </div>
 
-      {/* Browser Permission Banner */}
-      <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-start gap-3">
-          {notifications.permission === 'granted' ? (
-            <Bell className="h-4 w-4 text-[#299E49] dark:text-[#62E66B] mt-0.5 shrink-0" />
-          ) : (
-            <BellOff className="h-4 w-4 text-amber-500 mt-0.5 shrink-0" />
-          )}
-          <div className="text-xs">
-            <p className="font-semibold text-[#18211B] dark:text-[#F2F5F2]">
-              {notifications.permission === 'granted'
-                ? 'Device notifications enabled'
-                : notifications.permission === 'denied'
-                  ? 'Browser notifications blocked'
-                  : 'Enable browser notifications for this device'}
+      {/* Device Permissions, Ringtone & Overlay Setup */}
+      <div className="rounded-2xl bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-sm font-bold text-[#18211B] dark:text-[#F2F5F2]">
+              Device Alert, Ringtone &amp; Pop-Up Access
+            </h2>
+            <p className="text-xs text-[#65716A] dark:text-[#A5ADA7] mt-0.5">
+              Allow notifications and alarm sound on this device. On PC (Windows / macOS), notifications appear in the bottom-right corner.
             </p>
-            <p className="text-[#65716A] dark:text-[#A5ADA7] mt-0.5">
-              Reminder schedules sync via Cloud Firestore; alerts fire locally while TemPad is open or active in your browser.
-            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={async () => {
+                const res = await notifications.testDeviceNotification();
+                if (res === 'denied') {
+                  showToast({
+                    type: 'warning',
+                    title: 'Notifications blocked in browser settings',
+                    description: 'Allow notifications for this site in your browser address bar lock icon.',
+                  });
+                } else {
+                  showToast({
+                    type: 'info',
+                    title: 'Test notification & ringtone triggered',
+                  });
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#DCE3DE] dark:border-[#343B36] px-3 py-1.5 text-xs font-medium text-[#18211B] dark:text-[#F2F5F2] hover:border-[#299E49] dark:hover:border-[#62E66B] cursor-pointer"
+            >
+              <Bell className="h-3.5 w-3.5" />
+              Test Notification
+            </button>
+
+            <button
+              type="button"
+              onClick={() => notifications.previewRingtone()}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                notifications.isRinging
+                  ? 'bg-amber-500 text-white'
+                  : 'bg-[#299E49] dark:bg-[#62E66B] text-white dark:text-[#080B09]'
+              }`}
+            >
+              {notifications.isRinging ? (
+                <>
+                  <VolumeX className="h-3.5 w-3.5" />
+                  Stop Ringtone
+                </>
+              ) : (
+                <>
+                  <Volume2 className="h-3.5 w-3.5" />
+                  Allow &amp; Test Ringtone
+                </>
+              )}
+            </button>
           </div>
         </div>
 
-        {notifications.isSupported && notifications.permission !== 'granted' && (
-          <button
-            type="button"
-            onClick={() => notifications.requestPermission()}
-            className="rounded-xl border border-[#DCE3DE] dark:border-[#343B36] px-3.5 py-2 text-xs font-medium text-[#18211B] dark:text-[#F2F5F2] hover:border-[#299E49] dark:hover:border-[#62E66B] shrink-0 cursor-pointer"
-          >
-            Allow Notifications
-          </button>
-        )}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          {/* 1. Notifications (POST_NOTIFICATIONS) */}
+          <div className="rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-[#18211B] dark:text-[#F2F5F2] flex items-center gap-1.5">
+                {notifications.permission === 'granted' ? (
+                  <Bell className="h-3.5 w-3.5 text-[#299E49] dark:text-[#62E66B]" />
+                ) : (
+                  <BellOff className="h-3.5 w-3.5 text-amber-500" />
+                )}
+                Notifications
+              </span>
+              <span
+                className={`text-[11px] font-semibold capitalize ${
+                  notifications.permission === 'granted'
+                    ? 'text-[#299E49] dark:text-[#62E66B]'
+                    : notifications.permission === 'denied'
+                      ? 'text-red-500'
+                      : 'text-amber-500'
+                }`}
+              >
+                {notifications.permission === 'granted'
+                  ? 'Allowed'
+                  : notifications.permission === 'denied'
+                    ? 'Blocked'
+                    : 'Needs Permission'}
+              </span>
+            </div>
+            <p className="text-[11px] text-[#65716A] dark:text-[#A5ADA7] leading-relaxed">
+              Displays system alert banners with sound (bottom-right on Windows/PC, notification shade on phone).
+            </p>
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              <label className="inline-flex items-center gap-2 cursor-pointer text-[11px] font-medium">
+                <input
+                  type="checkbox"
+                  checked={notifications.localSettings.notificationsEnabled}
+                  onChange={(e) =>
+                    notifications.updateLocalSettings({ notificationsEnabled: e.target.checked })
+                  }
+                  className="accent-[#299E49] dark:accent-[#62E66B]"
+                />
+                <span>Active on this device</span>
+              </label>
+              {notifications.isSupported && notifications.permission !== 'granted' && (
+                <button
+                  type="button"
+                  onClick={() => notifications.requestPermission()}
+                  className="rounded-lg bg-[#299E49] dark:bg-[#62E66B] px-2.5 py-1 text-[11px] font-semibold text-white dark:text-[#080B09] cursor-pointer"
+                >
+                  Allow
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* 2. Display Over App / Full-Screen Intent */}
+          <div className="rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-[#18211B] dark:text-[#F2F5F2] flex items-center gap-1.5">
+                <Layers className="h-3.5 w-3.5 text-[#299E49] dark:text-[#62E66B]" />
+                Display Over App / Pop-Up
+              </span>
+              <input
+                type="checkbox"
+                checked={notifications.localSettings.fullScreenAlarm}
+                onChange={(e) =>
+                  notifications.updateLocalSettings({ fullScreenAlarm: e.target.checked })
+                }
+                aria-label="Enable full-screen alarm pop-up"
+                className="accent-[#299E49] dark:accent-[#62E66B] cursor-pointer"
+              />
+            </div>
+            <p className="text-[11px] text-[#65716A] dark:text-[#A5ADA7] leading-relaxed">
+              Pops up a full-screen incoming-call alarm inside TemPad. For Android lock-screen overlay, also allow Pop-ups / Display over other apps for your browser in Android Settings.
+            </p>
+            <label className="inline-flex items-center gap-2 cursor-pointer text-[11px] font-medium pt-0.5">
+              <input
+                type="checkbox"
+                checked={notifications.localSettings.vibrationEnabled}
+                onChange={(e) =>
+                  notifications.updateLocalSettings({ vibrationEnabled: e.target.checked })
+                }
+                className="accent-[#299E49] dark:accent-[#62E66B]"
+              />
+              <span>Vibrate device on alarm</span>
+            </label>
+          </div>
+
+          {/* 3. Ringtone Sound & Device Audio */}
+          <div className="rounded-xl bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-[#18211B] dark:text-[#F2F5F2] flex items-center gap-1.5">
+                <Music className="h-3.5 w-3.5 text-[#299E49] dark:text-[#62E66B]" />
+                Ringtone Alarm
+              </span>
+              <input
+                type="checkbox"
+                checked={notifications.localSettings.soundEnabled}
+                onChange={(e) =>
+                  notifications.updateLocalSettings({ soundEnabled: e.target.checked })
+                }
+                aria-label="Enable ringtone sound"
+                className="accent-[#299E49] dark:accent-[#62E66B] cursor-pointer"
+              />
+            </div>
+
+            <select
+              value={notifications.localSettings.ringtonePattern}
+              onChange={(e) =>
+                notifications.updateLocalSettings({
+                  ringtonePattern: e.target.value as RingtonePattern,
+                })
+              }
+              className="w-full rounded-lg bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] px-2.5 py-1.5 text-[11px] text-[#18211B] dark:text-[#F2F5F2]"
+            >
+              {RINGTONE_PATTERNS.map((p) => (
+                <option
+                  key={p.id}
+                  value={p.id}
+                  disabled={p.id === 'custom' && !notifications.hasCustomRingtone}
+                >
+                  {p.label}
+                  {p.id === 'custom' && notifications.localSettings.customRingtoneName
+                    ? ` (${notifications.localSettings.customRingtoneName})`
+                    : ''}
+                </option>
+              ))}
+            </select>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px]">
+                <input
+                  type="checkbox"
+                  checked={notifications.localSettings.ringtoneLoop}
+                  onChange={(e) =>
+                    notifications.updateLocalSettings({ ringtoneLoop: e.target.checked })
+                  }
+                  className="accent-[#299E49] dark:accent-[#62E66B]"
+                />
+                <span>Continuous ring</span>
+              </label>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => audioInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#DCE3DE] dark:border-[#343B36] bg-white dark:bg-[#141715] px-2 py-1 text-[11px] font-medium hover:border-[#299E49] cursor-pointer"
+                  title="Pick a ringtone audio file from your phone or PC"
+                >
+                  <Upload className="h-3 w-3" />
+                  Device Audio
+                </button>
+                {notifications.hasCustomRingtone && (
+                  <button
+                    type="button"
+                    onClick={() => notifications.clearCustomRingtone()}
+                    className="text-[11px] text-[#65716A] hover:text-red-500 cursor-pointer"
+                    title="Remove custom ringtone"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <input
+                ref={audioInputRef}
+                type="file"
+                accept="audio/*"
+                onChange={handleUploadRingtone}
+                className="hidden"
+              />
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* Tabs */}
@@ -396,7 +733,7 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
             {tab === 'active' ? 'No active reminders' : 'No completed reminders yet'}
           </p>
           <p className="mt-1 text-xs text-[#65716A] dark:text-[#A5ADA7]">
-            Create reminders for client follow-ups, deadlines, revisions, or payment collection.
+            Create one-time or recurring reminders for client follow-ups, deadlines, revisions, or payment collection.
           </p>
         </div>
       ) : (
@@ -404,6 +741,8 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
           {list.map((rem) => {
             const effectiveTime = rem.snoozedUntil || rem.triggerAt;
             const isDue = !rem.completed && Date.parse(effectiveTime) <= Date.now();
+            const isDayRecurring =
+              rem.repeatEnabled && isDayBasedRecurrence(rem.repeatIntervalMinutes);
 
             return (
               <div
@@ -458,34 +797,47 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
                       {rem.repeatEnabled && rem.repeatIntervalMinutes > 0 && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="inline-flex items-center gap-1 text-[#299E49] dark:text-[#62E66B]">
+                          <span className="inline-flex items-center gap-1 text-[#299E49] dark:text-[#62E66B] font-medium">
                             <Repeat className="h-3 w-3" />
-                            Every {rem.repeatIntervalMinutes}m
+                            {formatRecurrenceLabel(rem.repeatIntervalMinutes)}
                           </span>
                         </>
                       )}
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                     {!rem.completed && (
                       <button
                         type="button"
                         onClick={() => completeReminder(rem)}
                         className="inline-flex items-center gap-1 rounded-lg bg-[#299E49] dark:bg-[#62E66B] px-3 py-1.5 text-xs font-semibold text-white dark:text-[#080B09] cursor-pointer"
+                        title={
+                          isDayRecurring
+                            ? 'Advance to next scheduled occurrence at this time'
+                            : 'Mark reminder completed'
+                        }
                       >
                         <CheckCircle2 className="h-3.5 w-3.5" />
-                        Done
+                        {isDayRecurring ? 'Next' : 'Done'}
                       </button>
                     )}
                     {rem.repeatEnabled && !rem.completed && (
                       <button
                         type="button"
-                        onClick={() => updateReminder(rem.id, { repeatEnabled: false })}
-                        className="rounded-lg border border-[#DCE3DE] dark:border-[#343B36] px-2.5 py-1.5 text-xs text-[#65716A] dark:text-[#A5ADA7] hover:text-[#18211B]"
-                        title="Disable repeating alerts"
+                        onClick={() =>
+                          isDayRecurring
+                            ? completeReminder(rem, true)
+                            : updateReminder(rem.id, { repeatEnabled: false })
+                        }
+                        className="rounded-lg border border-[#DCE3DE] dark:border-[#343B36] px-2.5 py-1.5 text-xs text-[#65716A] dark:text-[#A5ADA7] hover:text-[#18211B] cursor-pointer"
+                        title={
+                          isDayRecurring
+                            ? 'End recurring series and mark done'
+                            : 'Disable repeating alerts'
+                        }
                       >
-                        Stop Repeat
+                        {isDayRecurring ? 'End Series' : 'Stop Repeat'}
                       </button>
                     )}
                     <button

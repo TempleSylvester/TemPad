@@ -1,6 +1,5 @@
 import React, { Suspense, lazy, useState } from 'react';
 import {
-  AlertTriangle,
   Cloud,
   CloudOff,
   Menu,
@@ -18,6 +17,7 @@ import { MobileBottomNav } from './components/MobileBottomNav';
 import { ContextPanel } from './components/ContextPanel';
 import { JobsView } from './components/JobsView';
 import { ActiveReminderBanner } from './components/ActiveReminderBanner';
+import { ReminderAlarmOverlay } from './components/ReminderAlarmOverlay';
 import { QuickCaptureButton } from './components/QuickCaptureButton';
 import { ToastContainer } from './components/ToastContainer';
 import { useSEO } from './hooks/useSEO';
@@ -98,8 +98,6 @@ const WorkspaceShell: React.FC = () => {
     updatePreferences,
     syncStatus,
     hasPendingSync,
-    syncErrorMessage,
-    retrySync,
     activeView,
     setActiveView,
     selectedJobId,
@@ -353,21 +351,11 @@ const WorkspaceShell: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {syncStatus === 'error' ? (
-              <button
-                type="button"
-                onClick={retrySync}
-                title={syncErrorMessage || 'Sync failed — click to retry'}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/40 bg-red-500/10 px-2.5 py-1 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-500/15 transition cursor-pointer"
-              >
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                <span className="hidden sm:inline">Sync Failed · Retry</span>
-              </button>
-            ) : syncStatus === 'offline' ? (
+            {syncStatus === 'offline' ? (
               <span
                 title={
                   hasPendingSync
-                    ? 'Offline — changes saved locally and queued to sync automatically'
+                    ? 'Offline — changes saved on this device and will sync automatically when online'
                     : 'Offline — all local data remains accessible'
                 }
                 className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-600 dark:text-amber-400"
@@ -379,7 +367,7 @@ const WorkspaceShell: React.FC = () => {
               </span>
             ) : syncStatus === 'syncing' ? (
               <span
-                title="Synchronizing changes with cloud database..."
+                title="Synchronizing changes in the background..."
                 className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-600 dark:text-amber-400"
               >
                 <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" />
@@ -387,7 +375,7 @@ const WorkspaceShell: React.FC = () => {
               </span>
             ) : (
               <span
-                title="Online and synced with Cloud Firestore"
+                title="Online and synced"
                 className="inline-flex items-center gap-1.5 rounded-xl border border-[#DCE3DE] dark:border-[#343B36] bg-[#F6F8F6] dark:bg-[#1B201D] px-2.5 py-1 text-xs font-medium text-[#299E49] dark:text-[#62E66B]"
               >
                 <Cloud className="h-3.5 w-3.5 shrink-0" />
@@ -525,6 +513,7 @@ const WorkspaceShell: React.FC = () => {
         />
       </Suspense>
 
+      <ReminderAlarmOverlay />
       <ToastContainer />
     </div>
   );

@@ -249,6 +249,21 @@ export const REMINDER_TYPES = [
   'Custom activity',
 ] as const;
 
+export type RingtonePattern =
+  | 'classic-ring'
+  | 'alarm-bell'
+  | 'digital-alarm'
+  | 'gentle-chime'
+  | 'custom';
+
+export const RINGTONE_PATTERNS: { id: RingtonePattern; label: string; description: string }[] = [
+  { id: 'classic-ring', label: 'Classic Phone Ring', description: 'Dual-tone incoming call ringtone' },
+  { id: 'alarm-bell', label: 'Alarm Clock Bell', description: 'Loud repeating bell chime' },
+  { id: 'digital-alarm', label: 'Digital Alarm', description: 'Crisp high-visibility pulse' },
+  { id: 'gentle-chime', label: 'Gentle Studio Chime', description: 'Soft two-note notification tone' },
+  { id: 'custom', label: 'Device / Custom Audio', description: 'Uploaded ringtone file from this device' },
+];
+
 export const REPEAT_INTERVALS = [
   { label: 'Do not repeat', minutes: 0 },
   { label: 'Every 30 minutes', minutes: 30 },
@@ -257,6 +272,70 @@ export const REPEAT_INTERVALS = [
   { label: 'Every 3 hours', minutes: 180 },
   { label: 'Every 6 hours', minutes: 360 },
 ] as const;
+
+export const RECURRENCE_DAY_PRESETS = [
+  { label: 'Daily (same time every day)', days: 1, minutes: 1440 },
+  { label: 'Weekly (same day & time)', days: 7, minutes: 10080 },
+] as const;
+
+export function isDayBasedRecurrence(minutes: number): boolean {
+  return Number.isFinite(minutes) && minutes >= 1440 && minutes % 1440 === 0;
+}
+
+export function getRecurrenceDays(minutes: number): number {
+  if (!isDayBasedRecurrence(minutes)) return 0;
+  return Math.max(1, Math.min(30, Math.round(minutes / 1440)));
+}
+
+export function formatRecurrenceLabel(minutes: number): string {
+  if (!minutes || minutes <= 0) return 'One-time';
+  if (isDayBasedRecurrence(minutes)) {
+    const days = getRecurrenceDays(minutes);
+    if (days === 1) return 'Daily · same time';
+    if (days === 7) return 'Weekly · same time';
+    return `Every ${days} days · same time`;
+  }
+  if (minutes >= 60 && minutes % 60 === 0) {
+    const hrs = minutes / 60;
+    return hrs === 1 ? 'Every 1 hour' : `Every ${hrs} hours`;
+  }
+  return `Every ${minutes}m`;
+}
+
+export function computeNextRecurrenceIso(
+  baseTriggerIso: string,
+  intervalMinutes: number,
+  nowMs = Date.now()
+): string {
+  const base = new Date(baseTriggerIso);
+  if (Number.isNaN(base.getTime())) {
+    return new Date(nowMs + Math.max(1, intervalMinutes) * 60 * 1000).toISOString();
+  }
+
+  if (isDayBasedRecurrence(intervalMinutes)) {
+    const days = getRecurrenceDays(intervalMinutes);
+    const hours = base.getHours();
+    const mins = base.getMinutes();
+    const secs = base.getSeconds();
+    const next = new Date(base.getTime());
+    let guard = 0;
+    while ((next.getTime() <= nowMs || next.getTime() <= base.getTime()) && guard < 2000) {
+      next.setDate(next.getDate() + days);
+      next.setHours(hours, mins, secs, 0);
+      guard++;
+    }
+    return next.toISOString();
+  }
+
+  const stepMs = Math.max(1, intervalMinutes) * 60 * 1000;
+  let targetMs = base.getTime() + stepMs;
+  let guard = 0;
+  while (targetMs <= nowMs && guard < 2000) {
+    targetMs += stepMs;
+    guard++;
+  }
+  return new Date(targetMs).toISOString();
+}
 
 export const SNOOZE_OPTIONS = [
   { label: '10 minutes', minutes: 10 },

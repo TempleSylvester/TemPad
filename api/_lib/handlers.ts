@@ -20,7 +20,7 @@ import {
   unsealPushToken,
   upsertPushSubscriptionInFirestore,
   verifyFirebaseIdToken,
-} from './push';
+} from './push.ts';
 
 function allowMethod(req: ApiRequest, res: ApiResponse, method: 'GET' | 'POST'): boolean {
   if ((req.method || 'GET').toUpperCase() !== method) {

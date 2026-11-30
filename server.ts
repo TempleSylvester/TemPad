@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
-import { runBackgroundPushTick } from './api/_lib/push';
+import { runBackgroundPushTick } from './api/_lib/push.ts';
 import {
   handleHealth,
   handleRegister,
@@ -12,7 +12,7 @@ import {
   handleTestPush,
   handleUnregister,
   handleVapidPublicKey,
-} from './api/_lib/handlers';
+} from './api/_lib/handlers.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';

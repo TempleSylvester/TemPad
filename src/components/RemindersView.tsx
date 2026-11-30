@@ -726,6 +726,11 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
             <p className="text-[11px] text-[#65716A] dark:text-[#A5ADA7] leading-relaxed">
               Runs in the browser background worker while idle or minimized, and uses Web Push when enabled to wake locked or closed devices with internet access. For mobile lock-screen alerts, install TemPad as an app and keep browser background activity &amp; notifications unrestricted in OS settings.
             </p>
+            {notifications.pushError && (
+              <p className="text-[11px] text-amber-700 dark:text-amber-300 font-medium">
+                {notifications.pushError}
+              </p>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">

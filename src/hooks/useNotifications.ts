@@ -819,10 +819,29 @@ export function useReminderNotifications(
       setServiceWorkerReady(true);
       await registerPeriodicSyncIfSupported(reg);
 
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        const msg = 'You are offline. Connect to the internet to enable Background Push.';
+        setPushError(msg);
+        return { ok: false, error: msg };
+      }
+
       const keyResp = await fetch('/api/push/vapid-public-key', { cache: 'no-store' });
+      const contentType = keyResp.headers.get('content-type') || '';
       if (!keyResp.ok) {
-        const errJson = (await keyResp.json().catch(() => ({}))) as { error?: string };
-        const msg = errJson.error || 'Background push service unavailable right now.';
+        const errJson = contentType.includes('application/json')
+          ? ((await keyResp.json().catch(() => ({}))) as { error?: string })
+          : {};
+        const msg =
+          errJson.error ||
+          (keyResp.status === 404
+            ? 'Push API endpoint (/api/push/vapid-public-key) was not found on this server.'
+            : `Background push service returned HTTP ${keyResp.status}. Check that VAPID environment variables and backend endpoints are deployed.`);
+        setPushError(msg);
+        return { ok: false, error: msg };
+      }
+      if (!contentType.includes('application/json')) {
+        const msg =
+          'Push API returned an unexpected non-JSON response. Make sure the /api/push endpoints are running.';
         setPushError(msg);
         return { ok: false, error: msg };
       }

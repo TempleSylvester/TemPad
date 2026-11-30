@@ -1,18 +1,43 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { createRequire } from 'node:module';
 import net from 'node:net';
-import type webPushTypes from 'web-push';
-
-const require = createRequire(import.meta.url);
-const webpush = require('web-push') as typeof webPushTypes;
+import path from 'node:path';
+import * as webpush from 'web-push';
 
 interface FirebaseAppletConfig {
   projectId: string;
   firestoreDatabaseId?: string;
 }
 
-const firebaseConfig = require('../../firebase-applet-config.json') as FirebaseAppletConfig;
+function loadFirebaseAppletConfig(): FirebaseAppletConfig {
+  const candidates = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    new URL('../../firebase-applet-config.json', import.meta.url),
+  ];
+  for (const candidate of candidates) {
+    try {
+      const raw = fs.readFileSync(candidate, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<FirebaseAppletConfig>;
+      if (parsed && typeof parsed.projectId === 'string' && parsed.projectId) {
+        return {
+          projectId: parsed.projectId,
+          firestoreDatabaseId: parsed.firestoreDatabaseId || '(default)',
+        };
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  return {
+    projectId: process.env.FIREBASE_PROJECT_ID?.trim() || 'gen-lang-client-0326714410',
+    firestoreDatabaseId:
+      process.env.FIRESTORE_DATABASE_ID?.trim() ||
+      'ai-studio-edd089a1-5fb6-4a8b-9f57-48e796efbff5',
+  };
+}
+
+const firebaseConfig = loadFirebaseAppletConfig();
 
 export interface ApiRequest extends IncomingMessage {
   body?: unknown;

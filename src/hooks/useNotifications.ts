@@ -421,6 +421,11 @@ export function useReminderNotifications(
   const autoStopTimerRef = useRef<number | null>(null);
   const customAudioElRef = useRef<HTMLAudioElement | null>(null);
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
+  const ringEpochRef = useRef(0);
+  const ringingReminderIdRef = useRef<string | null>(null);
+  const dismissedAtRef = useRef<Map<string, number>>(new Map());
+  const activeAlertsRef = useRef<Reminder[]>(activeAlerts);
+  activeAlertsRef.current = activeAlerts;
   const onAdvanceRef = useRef(onAdvanceRecurring);
   onAdvanceRef.current = onAdvanceRecurring;
   const onSWActionRef = useRef(onSWReminderAction);
@@ -522,7 +527,31 @@ export function useReminderNotifications(
     }
   }, []);
 
+  const clearOSNotification = useCallback((reminderId: string, targetStr?: string) => {
+    if (!reminderId || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    if (navigator.serviceWorker.controller) {
+      navigator.serviceWorker.controller.postMessage({
+        type: 'CLEAR_REMINDER_NOTIFICATION',
+        reminderId,
+        targetStr: targetStr || '',
+      });
+    }
+    void navigator.serviceWorker.ready
+      .then((reg) => {
+        if (typeof reg.getNotifications !== 'function') return;
+        const tags = [`tempad-rem-${reminderId}`, `tempad-push-${reminderId}`];
+        for (const tag of tags) {
+          void reg.getNotifications({ tag }).then((list) => {
+            list.forEach((n) => n.close());
+          });
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+
   const stopRinging = useCallback(() => {
+    ringEpochRef.current += 1;
+    ringingReminderIdRef.current = null;
     if (ringTimerRef.current !== null) {
       window.clearInterval(ringTimerRef.current);
       ringTimerRef.current = null;
@@ -555,9 +584,12 @@ export function useReminderNotifications(
     async (
       loopOverride?: boolean,
       patternOverride?: RingtonePattern,
-      vibrateOverride?: boolean
+      vibrateOverride?: boolean,
+      reminderId?: string
     ) => {
       stopRinging();
+      const myEpoch = ringEpochRef.current;
+      ringingReminderIdRef.current = reminderId || null;
 
       const shouldLoop = loopOverride ?? localSettings.ringtoneLoop;
       const pattern = patternOverride ?? localSettings.ringtonePattern;
@@ -581,22 +613,37 @@ export function useReminderNotifications(
           audio.volume = 0.95;
           customAudioElRef.current = audio;
           await audio.play();
+          if (ringEpochRef.current !== myEpoch) {
+            audio.pause();
+            audio.currentTime = 0;
+            return;
+          }
           if (shouldLoop) {
             autoStopTimerRef.current = window.setTimeout(() => {
-              stopRinging();
+              if (ringEpochRef.current === myEpoch) stopRinging();
             }, 60000);
           } else {
-            audio.onended = () => setIsRinging(false);
+            audio.onended = () => {
+              if (ringEpochRef.current === myEpoch) {
+                ringingReminderIdRef.current = null;
+                setIsRinging(false);
+              }
+            };
           }
           return;
         } catch {
+          if (ringEpochRef.current !== myEpoch) return;
           // Fallback to synthesized classic ring if custom playback fails
         }
       }
 
       const synthPattern: RingtonePattern = pattern === 'custom' ? 'classic-ring' : pattern;
       const ctx = await ensureAudioContext();
+      if (ringEpochRef.current !== myEpoch) {
+        return;
+      }
       if (!ctx || ctx.state !== 'running') {
+        ringingReminderIdRef.current = null;
         setIsRinging(false);
         return;
       }
@@ -604,6 +651,7 @@ export function useReminderNotifications(
       const cycleMs = playSynthBurst(ctx, synthPattern);
       if (shouldLoop) {
         ringTimerRef.current = window.setInterval(() => {
+          if (ringEpochRef.current !== myEpoch) return;
           if (audioCtxRef.current && audioCtxRef.current.state === 'running') {
             playSynthBurst(audioCtxRef.current, synthPattern);
           }
@@ -617,11 +665,14 @@ export function useReminderNotifications(
         }, cycleMs);
 
         autoStopTimerRef.current = window.setTimeout(() => {
-          stopRinging();
+          if (ringEpochRef.current === myEpoch) stopRinging();
         }, 60000);
       } else {
         autoStopTimerRef.current = window.setTimeout(() => {
-          setIsRinging(false);
+          if (ringEpochRef.current === myEpoch) {
+            ringingReminderIdRef.current = null;
+            setIsRinging(false);
+          }
         }, Math.min(cycleMs, 1500));
       }
     },
@@ -815,7 +866,16 @@ export function useReminderNotifications(
 
     setIsRegisteringPush(true);
     try {
-      const reg = await navigator.serviceWorker.ready;
+      const reg = await Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000)),
+      ]);
+      if (!reg) {
+        const msg =
+          'Background worker could not start on this browser session. Reload the page and ensure site storage/service workers are allowed.';
+        setPushError(msg);
+        return { ok: false, error: msg };
+      }
       setServiceWorkerReady(true);
       await registerPeriodicSyncIfSupported(reg);
 
@@ -1077,23 +1137,59 @@ export function useReminderNotifications(
 
   const dismissAlert = useCallback(
     (id: string) => {
-      setActiveAlerts((prev) => {
-        const remaining = prev.filter((r) => r.id !== id);
-        if (remaining.length === 0) {
-          stopRinging();
-          setIsOverlayMinimized(false);
-        }
-        return remaining;
-      });
+      const nowMs = Date.now();
+      dismissedAtRef.current.set(id, nowMs);
+
+      const rem =
+        remindersRef.current.find((r) => r.id === id) ||
+        activeAlertsRef.current.find((r) => r.id === id);
+      const targetStr = rem ? rem.snoozedUntil || rem.triggerAt : '';
+      const targetMs = targetStr ? Date.parse(targetStr) : NaN;
+      // Only mark as fired when the target is due/past; never mark future snoozed or next-day recurring times as already fired
+      const dueTargetStr = !Number.isNaN(targetMs) && targetMs <= nowMs ? targetStr : '';
+
+      if (rem && dueTargetStr) {
+        firedKeysRef.current.set(id, { target: dueTargetStr, firedAt: nowMs });
+        saveFiredMap(firedKeysRef.current);
+      }
+      clearOSNotification(id, dueTargetStr);
+
+      const remainingNow = activeAlertsRef.current.filter((r) => r.id !== id);
+      const shouldStopAudio =
+        ringingReminderIdRef.current === id ||
+        ringingReminderIdRef.current === null ||
+        activeAlertsRef.current[0]?.id === id ||
+        remainingNow.length === 0;
+
+      if (shouldStopAudio) {
+        stopRinging();
+      }
+      if (remainingNow.length === 0) {
+        setIsOverlayMinimized(false);
+      }
+
+      setActiveAlerts((prev) => prev.filter((r) => r.id !== id));
     },
-    [stopRinging]
+    [clearOSNotification, stopRinging]
   );
 
   const dismissAllAlerts = useCallback(() => {
+    const nowMs = Date.now();
+    activeAlertsRef.current.forEach((rem) => {
+      dismissedAtRef.current.set(rem.id, nowMs);
+      const targetStr = rem.snoozedUntil || rem.triggerAt;
+      const targetMs = targetStr ? Date.parse(targetStr) : NaN;
+      const dueTargetStr = !Number.isNaN(targetMs) && targetMs <= nowMs ? targetStr : '';
+      if (dueTargetStr) {
+        firedKeysRef.current.set(rem.id, { target: dueTargetStr, firedAt: nowMs });
+      }
+      clearOSNotification(rem.id, dueTargetStr);
+    });
+    saveFiredMap(firedKeysRef.current);
     setActiveAlerts([]);
     setIsOverlayMinimized(false);
     stopRinging();
-  }, [stopRinging]);
+  }, [clearOSNotification, stopRinging]);
 
   // Track browser notification permission changes dynamically
   useEffect(() => {
@@ -1186,7 +1282,7 @@ export function useReminderNotifications(
         void registerPeriodicSyncIfSupported(reg);
 
         // If user already granted notifications and isn't subscribed yet, try silently checking existing sub
-        if (Notification?.permission === 'granted' && 'PushManager' in window) {
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && 'PushManager' in window) {
           void reg.pushManager.getSubscription().then((sub) => {
             if (!mounted) return;
             if (sub && loadPushCredential()) {
@@ -1260,12 +1356,35 @@ export function useReminderNotifications(
         if (remId) {
           const found = remindersRef.current.find((r) => r.id === remId);
           if (found && !found.completed) {
+            const nowMs = Date.now();
+            const recentlyDismissedAt = dismissedAtRef.current.get(found.id);
+            if (recentlyDismissedAt && nowMs - recentlyDismissedAt < 30000) {
+              return;
+            }
+            const snoozeMs = found.snoozedUntil ? Date.parse(found.snoozedUntil) : NaN;
+            if (!Number.isNaN(snoozeMs) && snoozeMs > nowMs) {
+              return;
+            }
+            const targetStr = found.snoozedUntil || found.triggerAt;
+            const targetMs = targetStr ? Date.parse(targetStr) : NaN;
+            const prevFired = firedKeysRef.current.get(found.id);
+            const alreadyAlerting = activeAlertsRef.current.some((p) => p.id === found.id);
+            const alreadyFiredSameTarget = Boolean(
+              prevFired && targetStr && prevFired.target === targetStr
+            );
+            if (alreadyAlerting || alreadyFiredSameTarget) {
+              return;
+            }
+            if (!Number.isNaN(targetMs) && targetMs <= nowMs && targetStr) {
+              firedKeysRef.current.set(found.id, { target: targetStr, firedAt: nowMs });
+              saveFiredMap(firedKeysRef.current);
+            }
             setIsOverlayMinimized(false);
             setActiveAlerts((prev) =>
               prev.some((p) => p.id === found.id) ? prev : [found, ...prev].slice(0, 5)
             );
             if (localSettings.notificationsEnabled && localSettings.soundEnabled) {
-              void startRinging();
+              void startRinging(undefined, undefined, undefined, found.id);
             }
           }
         }
@@ -1415,6 +1534,13 @@ export function useReminderNotifications(
 
           firedKeysRef.current.set(rem.id, { target: targetStr, firedAt: nowMs });
           saveFiredMap(firedKeysRef.current);
+          if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+            navigator.serviceWorker.controller.postMessage({
+              type: 'SYNC_FIRED_TARGET',
+              reminderId: rem.id,
+              targetStr,
+            });
+          }
 
           setIsOverlayMinimized(false);
           setActiveAlerts((prev) => {
@@ -1449,6 +1575,13 @@ export function useReminderNotifications(
 
           firedKeysRef.current.set(rem.id, { target: targetStr, firedAt: nowMs });
           saveFiredMap(firedKeysRef.current);
+          if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+            navigator.serviceWorker.controller.postMessage({
+              type: 'SYNC_FIRED_TARGET',
+              reminderId: rem.id,
+              targetStr,
+            });
+          }
 
           setIsOverlayMinimized(false);
           setActiveAlerts((prev) => {
@@ -1460,7 +1593,7 @@ export function useReminderNotifications(
         if (!localSettings.notificationsEnabled || quiet) return;
 
         if (localSettings.soundEnabled) {
-          void startRinging();
+          void startRinging(undefined, undefined, undefined, rem.id);
         } else if (
           localSettings.vibrationEnabled &&
           typeof navigator !== 'undefined' &&
@@ -1537,19 +1670,59 @@ export function useReminderNotifications(
     };
   }, [isAuthenticated]);
 
-  // Remove completed reminders from activeAlerts
+  // Remove completed, snoozed, deleted, or rescheduled reminders from activeAlerts & stop ringing
   useEffect(() => {
-    setActiveAlerts((prev) => {
-      const filtered = prev.filter((alert) => {
-        const latest = reminders.find((r) => r.id === alert.id);
-        return latest && !latest.completed;
-      });
-      if (prev.length > 0 && filtered.length === 0) {
-        stopRinging();
+    const prev = activeAlertsRef.current;
+    if (prev.length === 0) return;
+
+    const nowMs = Date.now();
+    const removedIds: string[] = [];
+    const filtered = prev.filter((alert) => {
+      const latest = reminders.find((r) => r.id === alert.id);
+      if (!latest || latest.completed) {
+        removedIds.push(alert.id);
+        return false;
       }
-      return filtered;
+
+      const snoozeMs = latest.snoozedUntil ? Date.parse(latest.snoozedUntil) : NaN;
+      if (!Number.isNaN(snoozeMs) && snoozeMs > nowMs) {
+        removedIds.push(alert.id);
+        return false;
+      }
+
+      const isDayRecurring =
+        latest.repeatEnabled && isDayBasedRecurrence(latest.repeatIntervalMinutes);
+      if (!isDayRecurring) {
+        const triggerMs = Date.parse(latest.triggerAt);
+        if (!Number.isNaN(triggerMs) && triggerMs > nowMs) {
+          removedIds.push(alert.id);
+          return false;
+        }
+      }
+
+      return true;
     });
-  }, [reminders, stopRinging]);
+
+    if (removedIds.length === 0) return;
+
+    removedIds.forEach((id) => {
+      dismissedAtRef.current.set(id, nowMs);
+      const latest = reminders.find((r) => r.id === id);
+      const tStr = latest ? latest.snoozedUntil || latest.triggerAt : '';
+      const tMs = tStr ? Date.parse(tStr) : NaN;
+      clearOSNotification(id, !Number.isNaN(tMs) && tMs <= nowMs ? tStr : '');
+    });
+
+    const ringingRemoved =
+      ringingReminderIdRef.current !== null && removedIds.includes(ringingReminderIdRef.current);
+    if (filtered.length === 0 || ringingRemoved || removedIds.includes(prev[0]?.id)) {
+      stopRinging();
+    }
+    if (filtered.length === 0) {
+      setIsOverlayMinimized(false);
+    }
+    setActiveAlerts(filtered);
+  }, [clearOSNotification, reminders, stopRinging]);
 
   useEffect(() => {
     return () => {

@@ -520,7 +520,19 @@ sw.addEventListener('notificationclick', (rawEvent) => {
                 updatedAtMs: nowMs,
               };
             });
+            const prevRem = ws.reminders.find((r) => r.id === reminderId);
+            const prevTargetStr = prevRem ? prevRem.snoozedUntil || prevRem.triggerAt : '';
             await idbPut(cfg.activeUid, { ...ws, reminders: updated });
+            if (prevTargetStr) {
+              await idbPut(SW_CONFIG_KEY, {
+                ...cfg,
+                firedTargets: {
+                  ...(cfg.firedTargets || {}),
+                  [reminderId]: prevTargetStr,
+                },
+                updatedAt: nowMs,
+              });
+            }
           }
         }
 
@@ -644,5 +656,56 @@ sw.addEventListener('message', (rawEvent) => {
     if (event.waitUntil) event.waitUntil(p);
   } else if (msg.type === 'SCHEDULE_SW_TIMERS' && Array.isArray(msg.reminders)) {
     scheduleSWTimers(msg.reminders as SWReminder[]);
+  } else if (
+    msg.type === 'SYNC_FIRED_TARGET' &&
+    typeof msg.reminderId === 'string' &&
+    typeof msg.targetStr === 'string' &&
+    msg.targetStr
+  ) {
+    const remId = msg.reminderId;
+    const targetStr = msg.targetStr;
+    const p = (async () => {
+      const cfg = await idbGet<SWStoredConfig>(SW_CONFIG_KEY);
+      if (cfg) {
+        await idbPut(SW_CONFIG_KEY, {
+          ...cfg,
+          firedTargets: { ...(cfg.firedTargets || {}), [remId]: targetStr },
+          updatedAt: Date.now(),
+        });
+      }
+    })();
+    if (event.waitUntil) event.waitUntil(p);
+  } else if (msg.type === 'CLEAR_REMINDER_NOTIFICATION' && typeof msg.reminderId === 'string') {
+    const remId = msg.reminderId;
+    const targetStr = typeof msg.targetStr === 'string' ? msg.targetStr : '';
+    const p = (async () => {
+      const reg = sw.registration as SWRegistration & {
+        getNotifications?: (filter?: { tag?: string }) => Promise<Notification[]>;
+      };
+      if (typeof reg.getNotifications === 'function') {
+        const list = await reg.getNotifications();
+        list.forEach((n) => {
+          const data = (n.data || {}) as { reminderId?: string };
+          if (
+            data.reminderId === remId ||
+            n.tag === `tempad-rem-${remId}` ||
+            n.tag === `tempad-push-${remId}`
+          ) {
+            n.close();
+          }
+        });
+      }
+      if (targetStr) {
+        const cfg = await idbGet<SWStoredConfig>(SW_CONFIG_KEY);
+        if (cfg) {
+          await idbPut(SW_CONFIG_KEY, {
+            ...cfg,
+            firedTargets: { ...(cfg.firedTargets || {}), [remId]: targetStr },
+            updatedAt: Date.now(),
+          });
+        }
+      }
+    })();
+    if (event.waitUntil) event.waitUntil(p);
   }
 });

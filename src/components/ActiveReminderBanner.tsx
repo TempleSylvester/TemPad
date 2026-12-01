@@ -22,6 +22,7 @@ export const ActiveReminderBanner: React.FC = () => {
     preferences,
     setActiveView,
     setSelectedJobId,
+    showToast,
   } = useTemPad();
 
   const [showSnoozeOptions, setShowSnoozeOptions] = useState(false);
@@ -35,15 +36,25 @@ export const ActiveReminderBanner: React.FC = () => {
   const isDayRecurring =
     latest.repeatEnabled && isDayBasedRecurrence(latest.repeatIntervalMinutes);
 
-  const handleDismiss = () => {
+  const clearBannerAlert = () => {
     setShowSnoozeOptions(false);
     setShowCustomSnooze(false);
+    notifications.stopRinging();
     notifications.dismissAlert(latest.id);
   };
 
+  const handleDismiss = () => {
+    clearBannerAlert();
+    showToast({
+      type: 'info',
+      title: 'Alarm dismissed',
+      description: latest.title,
+    });
+  };
+
   const handleSnooze = (minutes: number) => {
+    clearBannerAlert();
     void snoozeReminder(latest, minutes);
-    handleDismiss();
   };
 
   return (
@@ -101,9 +112,9 @@ export const ActiveReminderBanner: React.FC = () => {
             <button
               type="button"
               onClick={() => {
+                clearBannerAlert();
                 setActiveView('jobs');
                 setSelectedJobId(latest.jobId);
-                handleDismiss();
               }}
               className="inline-flex items-center gap-1 rounded-lg bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] px-2.5 py-1.5 text-xs font-medium text-[#18211B] dark:text-[#F2F5F2] cursor-pointer"
             >
@@ -147,8 +158,8 @@ export const ActiveReminderBanner: React.FC = () => {
             <button
               type="button"
               onClick={() => {
+                clearBannerAlert();
                 void completeReminder(latest);
-                handleDismiss();
               }}
               className="inline-flex items-center gap-1 rounded-lg bg-[#299E49] dark:bg-[#62E66B] px-3 py-1.5 text-xs font-semibold text-white dark:text-[#080B09] cursor-pointer"
             >

@@ -738,6 +738,7 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
               <>
                 <button
                   type="button"
+                  disabled={notifications.isRegisteringPush}
                   onClick={async () => {
                     const res = await notifications.testBackgroundPush();
                     showToast(
@@ -754,14 +755,15 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
                           }
                     );
                   }}
-                  className="rounded-lg border border-[#DCE3DE] dark:border-[#343B36] bg-white dark:bg-[#141715] px-3 py-1.5 text-[11px] font-medium hover:border-[#299E49] cursor-pointer"
+                  className="rounded-lg border border-[#DCE3DE] dark:border-[#343B36] bg-white dark:bg-[#141715] px-3 py-1.5 text-[11px] font-medium hover:border-[#299E49] disabled:opacity-50 cursor-pointer"
                 >
                   Test Push
                 </button>
                 <button
                   type="button"
+                  disabled={notifications.isRegisteringPush}
                   onClick={() => notifications.disableBackgroundPush()}
-                  className="rounded-lg border border-[#DCE3DE] dark:border-[#343B36] px-3 py-1.5 text-[11px] text-[#65716A] hover:text-red-500 cursor-pointer"
+                  className="rounded-lg border border-[#DCE3DE] dark:border-[#343B36] px-3 py-1.5 text-[11px] text-[#65716A] hover:text-red-500 disabled:opacity-50 cursor-pointer"
                 >
                   Turn Off
                 </button>
@@ -769,7 +771,10 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
             ) : (
               <button
                 type="button"
-                disabled={notifications.backgroundPushStatus === 'unsupported'}
+                disabled={
+                  notifications.backgroundPushStatus === 'unsupported' ||
+                  notifications.isRegisteringPush
+                }
                 onClick={async () => {
                   const res = await notifications.enableBackgroundPush();
                   showToast(
@@ -788,9 +793,13 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
                 }}
                 className="rounded-lg bg-[#299E49] dark:bg-[#62E66B] px-3 py-1.5 text-[11px] font-semibold text-white dark:text-[#080B09] disabled:opacity-50 cursor-pointer"
               >
-                {notifications.backgroundPushStatus === 'unsupported'
-                  ? 'Push Unsupported Here'
-                  : 'Enable Background Push'}
+                {notifications.isRegisteringPush
+                  ? 'Enabling...'
+                  : notifications.backgroundPushStatus === 'unsupported'
+                    ? 'Push Unsupported Here'
+                    : notifications.backgroundPushStatus === 'blocked'
+                      ? 'Retry Permission'
+                      : 'Enable Background Push'}
               </button>
             )}
           </div>
@@ -906,7 +915,10 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
                     {!rem.completed && (
                       <button
                         type="button"
-                        onClick={() => completeReminder(rem)}
+                        onClick={() => {
+                          notifications.dismissAlert(rem.id);
+                          void completeReminder(rem);
+                        }}
                         className="inline-flex items-center gap-1 rounded-lg bg-[#299E49] dark:bg-[#62E66B] px-3 py-1.5 text-xs font-semibold text-white dark:text-[#080B09] cursor-pointer"
                         title={
                           isDayRecurring
@@ -921,11 +933,14 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
                     {rem.repeatEnabled && !rem.completed && (
                       <button
                         type="button"
-                        onClick={() =>
-                          isDayRecurring
-                            ? completeReminder(rem, true)
-                            : updateReminder(rem.id, { repeatEnabled: false })
-                        }
+                        onClick={() => {
+                          notifications.dismissAlert(rem.id);
+                          if (isDayRecurring) {
+                            void completeReminder(rem, true);
+                          } else {
+                            void updateReminder(rem.id, { repeatEnabled: false });
+                          }
+                        }}
                         className="rounded-lg border border-[#DCE3DE] dark:border-[#343B36] px-2.5 py-1.5 text-xs text-[#65716A] dark:text-[#A5ADA7] hover:text-[#18211B] cursor-pointer"
                         title={
                           isDayRecurring
@@ -963,7 +978,10 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
                       <button
                         key={opt.label}
                         type="button"
-                        onClick={() => snoozeReminder(rem, opt.minutes)}
+                        onClick={() => {
+                          notifications.dismissAlert(rem.id);
+                          void snoozeReminder(rem, opt.minutes);
+                        }}
                         className="rounded-lg bg-[#F6F8F6] dark:bg-[#1B201D] border border-[#DCE3DE] dark:border-[#343B36] px-2 py-1 text-[#18211B] dark:text-[#F2F5F2] hover:border-[#299E49] dark:hover:border-[#62E66B] cursor-pointer"
                       >
                         {opt.label}
@@ -981,7 +999,8 @@ export const RemindersView: React.FC<RemindersViewProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            snoozeReminder(rem, Math.max(1, Number(customSnoozeMins) || 15));
+                            notifications.dismissAlert(rem.id);
+                            void snoozeReminder(rem, Math.max(1, Number(customSnoozeMins) || 15));
                             setCustomSnoozeId(null);
                           }}
                           className="rounded-lg bg-[#299E49] dark:bg-[#62E66B] px-2 py-0.5 text-white dark:text-[#080B09] font-semibold"

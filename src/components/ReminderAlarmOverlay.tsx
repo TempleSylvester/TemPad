@@ -28,6 +28,7 @@ export const ReminderAlarmOverlay: React.FC = () => {
     preferences,
     setActiveView,
     setSelectedJobId,
+    showToast,
   } = useTemPad();
 
   const [showCustomSnooze, setShowCustomSnooze] = useState(false);
@@ -46,15 +47,24 @@ export const ReminderAlarmOverlay: React.FC = () => {
   const isDayRecurring =
     latest.repeatEnabled && isDayBasedRecurrence(latest.repeatIntervalMinutes);
 
-  const handleDismiss = () => {
+  const clearOverlayAlert = () => {
     setShowCustomSnooze(false);
+    notifications.stopRinging();
     notifications.dismissAlert(latest.id);
   };
 
+  const handleDismiss = () => {
+    clearOverlayAlert();
+    showToast({
+      type: 'info',
+      title: 'Alarm dismissed',
+      description: latest.title,
+    });
+  };
+
   const handleSnooze = (minutes: number) => {
-    setShowCustomSnooze(false);
+    clearOverlayAlert();
     void snoozeReminder(latest, minutes);
-    notifications.dismissAlert(latest.id);
   };
 
   return (
@@ -217,8 +227,8 @@ export const ReminderAlarmOverlay: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
+                  clearOverlayAlert();
                   void completeReminder(latest);
-                  handleDismiss();
                 }}
                 className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#299E49] dark:bg-[#62E66B] px-4 py-2.5 text-xs font-semibold text-white dark:text-[#080B09] cursor-pointer"
               >
@@ -232,9 +242,9 @@ export const ReminderAlarmOverlay: React.FC = () => {
             <button
               type="button"
               onClick={() => {
+                clearOverlayAlert();
                 setActiveView('jobs');
                 setSelectedJobId(latest.jobId);
-                handleDismiss();
               }}
               className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#DCE3DE] dark:border-[#343B36] px-4 py-2 text-xs font-semibold text-[#18211B] dark:text-[#F2F5F2] hover:bg-[#F6F8F6] dark:hover:bg-[#1B201D] cursor-pointer"
             >
@@ -247,8 +257,8 @@ export const ReminderAlarmOverlay: React.FC = () => {
             <button
               type="button"
               onClick={() => {
+                clearOverlayAlert();
                 void completeReminder(latest, true);
-                handleDismiss();
               }}
               className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-medium text-[#65716A] dark:text-[#A5ADA7] hover:text-red-500 cursor-pointer"
             >

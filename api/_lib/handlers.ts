@@ -227,6 +227,14 @@ export async function handleRegister(req: ApiRequest, res: ApiResponse): Promise
 
 export async function handleSyncReminders(req: ApiRequest, res: ApiResponse): Promise<void> {
   if (!allowMethod(req, res, 'POST')) return;
+  const vapid = resolveVapidConfig();
+  if (!vapid.configured) {
+    sendJson(res, 503, {
+      error: vapid.error || 'VAPID keys are not configured.',
+      missingVars: vapid.missingVars,
+    });
+    return;
+  }
   const body = await readJsonBody(req);
   const auth = await authorizePushCaller(req, body);
   if (!auth) {
@@ -441,6 +449,14 @@ export async function handleSendPush(req: ApiRequest, res: ApiResponse): Promise
 
 export async function handleUnregister(req: ApiRequest, res: ApiResponse): Promise<void> {
   if (!allowMethod(req, res, 'POST')) return;
+  const vapid = resolveVapidConfig();
+  if (!vapid.configured) {
+    sendJson(res, 503, {
+      error: vapid.error || 'VAPID keys are not configured.',
+      missingVars: vapid.missingVars,
+    });
+    return;
+  }
   const body = await readJsonBody(req);
   const auth = await authorizePushCaller(req, body);
   if (!auth) {

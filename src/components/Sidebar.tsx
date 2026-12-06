@@ -68,6 +68,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     syncStatus,
     hasPendingSync,
     isLocalOfflineSession,
+    needsCloudSignIn,
     isOnline,
     signInWithGoogle,
     jobs,
@@ -314,14 +315,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
             } py-1.5 text-[11px] text-[#65716A] dark:text-[#737D76]`}
             title={
               syncStatus === 'online-synced'
-                ? 'Synced with Cloud Firestore'
+                ? 'Synced across devices'
                 : syncStatus === 'syncing'
                   ? 'Syncing changes in the background'
-                  : isLocalOfflineSession
-                    ? 'Local offline workspace — sign in when online to back up to cloud'
+                  : needsCloudSignIn && isOnline
+                    ? 'Working locally on this device — sign in with Google to sync across devices'
                     : hasPendingSync
-                      ? 'Offline — changes saved locally and will sync when online'
-                      : 'Offline — workspace available locally'
+                      ? 'Offline — saved on this device and will sync automatically when online'
+                      : 'Offline ready — create and edit tasks anytime without internet'
             }
           >
             {syncStatus === 'online-synced' && (
@@ -339,21 +340,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   ? 'Synced'
                   : syncStatus === 'syncing'
                     ? 'Syncing...'
-                    : hasPendingSync
-                      ? 'Offline · Saved locally'
-                      : isLocalOfflineSession
-                        ? 'Offline mode'
-                        : 'Offline'}
+                    : needsCloudSignIn && isOnline
+                      ? isLocalOfflineSession
+                        ? 'Local · Not synced'
+                        : 'Sign in to sync'
+                      : hasPendingSync
+                        ? 'Offline · Saved locally'
+                        : 'Offline · Ready'}
               </span>
             )}
           </div>
-          {isLocalOfflineSession && isOnline && !isCompact && (
+          {needsCloudSignIn && isOnline && !isCompact && (
             <button
               type="button"
               onClick={() => signInWithGoogle()}
               className="mt-1 w-full rounded-lg border border-[#299E49]/40 dark:border-[#62E66B]/40 px-3 py-1.5 text-[11px] font-medium text-[#299E49] dark:text-[#62E66B] hover:bg-[#299E49]/10 dark:hover:bg-[#62E66B]/10 transition cursor-pointer text-left"
             >
-              Sign in to sync to cloud
+              Sign in to sync across devices
             </button>
           )}
         </div>

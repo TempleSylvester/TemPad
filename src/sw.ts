@@ -4,7 +4,7 @@ import { CacheableResponsePlugin } from 'workbox-cacheable-response';
 import { ExpirationPlugin } from 'workbox-expiration';
 import { cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute } from 'workbox-precaching';
 import { NavigationRoute, registerRoute } from 'workbox-routing';
-import { CacheFirst } from 'workbox-strategies';
+import { CacheFirst, NetworkFirst, StaleWhileRevalidate } from 'workbox-strategies';
 
 interface PrecacheEntry {
   url: string;
@@ -98,13 +98,75 @@ const wbManifest = self.__WB_MANIFEST || [];
 precacheAndRoute(wbManifest);
 cleanupOutdatedCaches();
 
-if (wbManifest.length > 0) {
+const hasPrecachedIndex = wbManifest.some((entry) => {
+  const url = typeof entry === 'string' ? entry : entry.url;
+  return url === '/index.html' || url === 'index.html';
+});
+
+if (hasPrecachedIndex) {
   registerRoute(
     new NavigationRoute(createHandlerBoundToURL('/index.html'), {
       denylist: [/^\/api\//, /^\/(?:robots\.txt|sitemap\.xml)$/, /^\/__\/.*/],
     })
   );
+} else {
+  const devNavStrategy = new NetworkFirst({
+    cacheName: 'tempad-pages-cache',
+    networkTimeoutSeconds: 3,
+    plugins: [new CacheableResponsePlugin({ statuses: [200] })],
+  });
+  registerRoute(
+    new NavigationRoute(
+      async (options) => {
+        try {
+          const response = await devNavStrategy.handle(options);
+          if (response) return response;
+        } catch {
+          // Serve cached root shell when offline
+        }
+        const cache = await caches.open('tempad-pages-cache');
+        return (await cache.match('/')) || Response.error();
+      },
+      {
+        denylist: [/^\/api\//, /^\/(?:robots\.txt|sitemap\.xml)$/, /^\/__\/.*/],
+      }
+    )
+  );
 }
+
+const RUNTIME_ASSET_DESTINATIONS = new Set<RequestDestination>([
+  'script',
+  'style',
+  'image',
+  'font',
+  'manifest',
+  'worker',
+]);
+
+registerRoute(
+  ({ request, url, sameOrigin }) =>
+    sameOrigin &&
+    request.method === 'GET' &&
+    !url.pathname.startsWith('/api/') &&
+    !url.pathname.startsWith('/__/') &&
+    (RUNTIME_ASSET_DESTINATIONS.has(request.destination) || url.pathname === '/manifest.webmanifest'),
+  hasPrecachedIndex
+    ? new StaleWhileRevalidate({
+        cacheName: 'tempad-runtime-assets',
+        plugins: [
+          new CacheableResponsePlugin({ statuses: [0, 200] }),
+          new ExpirationPlugin({ maxEntries: 120, maxAgeSeconds: 60 * 60 * 24 * 30 }),
+        ],
+      })
+    : new NetworkFirst({
+        cacheName: 'tempad-dev-assets',
+        networkTimeoutSeconds: 3,
+        plugins: [
+          new CacheableResponsePlugin({ statuses: [0, 200] }),
+          new ExpirationPlugin({ maxEntries: 200, maxAgeSeconds: 60 * 60 * 24 * 7 }),
+        ],
+      })
+);
 
 registerRoute(
   ({ url }) => /^https:\/\/fonts\.(?:googleapis|gstatic)\.com$/i.test(url.origin),

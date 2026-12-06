@@ -55,9 +55,30 @@ const DB_NAME = 'tempad_offline_db';
 const DB_VERSION = 1;
 const STORE_NAME = 'workspaces';
 const LAST_USER_KEY = 'tempad_last_session_user';
+const EXPLICIT_SIGNOUT_KEY = 'tempad_explicit_signout';
 const FALLBACK_PREFIX = 'tempad_ws_fallback_';
 
 export const LOCAL_OFFLINE_UID = 'local_offline';
+
+export function getExplicitSignOut(): boolean {
+  try {
+    return localStorage.getItem(EXPLICIT_SIGNOUT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setExplicitSignOut(signedOut: boolean): void {
+  try {
+    if (signedOut) {
+      localStorage.setItem(EXPLICIT_SIGNOUT_KEY, '1');
+    } else {
+      localStorage.removeItem(EXPLICIT_SIGNOUT_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function emptyWorkspace(): WorkspaceSnapshot {
   return {

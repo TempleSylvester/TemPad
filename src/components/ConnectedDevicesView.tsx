@@ -11,6 +11,9 @@ export const ConnectedDevicesView: React.FC = () => {
     currentDeviceId,
     syncStatus,
     hasPendingSync,
+    needsCloudSignIn,
+    isOnline,
+    signInWithGoogle,
     lastSyncedAt,
     preferences,
     revokeDevice,
@@ -34,7 +37,7 @@ export const ConnectedDevicesView: React.FC = () => {
           Connected Devices
         </h1>
         <p className="mt-1 text-xs text-[#65716A] dark:text-[#A5ADA7]">
-          Real session information for this device and other browsers signed into your Google workspace.
+          Everything you create stays saved on this device offline. Connect with Google whenever you are online to sync across devices.
         </p>
       </div>
 
@@ -55,14 +58,26 @@ export const ConnectedDevicesView: React.FC = () => {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={signOut}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#DCE3DE] dark:border-[#343B36] px-3 py-1.5 text-xs font-medium hover:bg-[#F6F8F6] dark:hover:bg-[#1B201D] self-start cursor-pointer"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            Sign Out Here
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start">
+            {needsCloudSignIn && isOnline && (
+              <button
+                type="button"
+                onClick={() => signInWithGoogle()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#299E49] dark:bg-[#62E66B] px-3 py-1.5 text-xs font-semibold text-white dark:text-[#080B09] cursor-pointer"
+              >
+                <Cloud className="h-3.5 w-3.5" />
+                Sign in to Sync
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={signOut}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#DCE3DE] dark:border-[#343B36] px-3 py-1.5 text-xs font-medium hover:bg-[#F6F8F6] dark:hover:bg-[#1B201D] cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sign Out Here
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[#DCE3DE] dark:border-[#343B36] text-xs">
@@ -77,12 +92,14 @@ export const ConnectedDevicesView: React.FC = () => {
                 <Cloud className="h-3.5 w-3.5 text-[#299E49] dark:text-[#62E66B]" />
               )}
               {syncStatus === 'online-synced'
-                ? 'Synced'
+                ? 'Synced across devices'
                 : syncStatus === 'syncing'
                   ? 'Syncing...'
-                  : hasPendingSync
-                    ? 'Offline · Saved locally'
-                    : 'Offline'}
+                  : needsCloudSignIn && isOnline
+                    ? 'Local only · Sign in to sync'
+                    : hasPendingSync
+                      ? 'Offline · Saved locally'
+                      : 'Offline · Ready'}
             </span>
           </div>
 

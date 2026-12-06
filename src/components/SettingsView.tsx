@@ -48,6 +48,7 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
   const {
     user,
     isLocalOfflineSession,
+    needsCloudSignIn,
     isOnline,
     signInWithGoogle,
     profile,
@@ -222,9 +223,16 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <div className="text-xs text-[#65716A] dark:text-[#A5ADA7]">
-              {isLocalOfflineSession ? (
+              {isLocalOfflineSession || needsCloudSignIn ? (
                 <div className="flex flex-wrap items-center gap-2">
-                  <span>Mode: <span className="font-medium text-[#18211B] dark:text-[#F2F5F2]">Local Offline Workspace</span></span>
+                  <span>
+                    Mode:{' '}
+                    <span className="font-medium text-[#18211B] dark:text-[#F2F5F2]">
+                      {isLocalOfflineSession
+                        ? 'Local Offline Workspace'
+                        : `${user?.email || 'Offline Session'} (Waiting for cloud sign-in)`}
+                    </span>
+                  </span>
                   {isOnline && (
                     <button
                       type="button"
@@ -237,7 +245,7 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
                 </div>
               ) : (
                 <>
-                  Google Account: <span className="font-medium text-[#18211B] dark:text-[#F2F5F2]">{user?.email || 'Cached offline session'}</span>
+                  Google Account: <span className="font-medium text-[#18211B] dark:text-[#F2F5F2]">{user?.email || 'Synced session'}</span>
                 </>
               )}
             </div>

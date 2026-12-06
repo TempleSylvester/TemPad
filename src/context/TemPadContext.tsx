@@ -72,10 +72,12 @@ import {
 import {
   deleteWorkspaceSnapshot,
   enqueueSyncOp,
+  getExplicitSignOut,
   getStoredSessionUser,
   LOCAL_OFFLINE_UID,
   loadWorkspaceSnapshot,
   saveWorkspaceSnapshot,
+  setExplicitSignOut,
   setStoredSessionUser,
   type OfflineSessionUser,
   type PendingSyncOp,
@@ -455,6 +457,7 @@ function buildActivityFirestorePayload(uid: string, act: ActivityEntry) {
 interface TemPadContextValue {
   user: OfflineSessionUser | null;
   isLocalOfflineSession: boolean;
+  needsCloudSignIn: boolean;
   authLoading: boolean;
   authError: AuthErrorInfo | null;
   dataLoading: boolean;
@@ -519,8 +522,28 @@ const TemPadContext = createContext<TemPadContextValue | null>(null);
 
 export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [sessionUser, setSessionUser] = useState<OfflineSessionUser | null>(() => getStoredSessionUser());
-  const [authLoading, setAuthLoading] = useState(true);
+  const [sessionUser, setSessionUser] = useState<OfflineSessionUser | null>(() => {
+    const stored = getStoredSessionUser();
+    if (stored) return stored;
+    if (typeof navigator !== 'undefined' && !navigator.onLine && !getExplicitSignOut()) {
+      const localSession: OfflineSessionUser = {
+        uid: LOCAL_OFFLINE_UID,
+        email: '',
+        displayName: 'Creator',
+        photoURL: '',
+        isLocalOnly: true,
+      };
+      setStoredSessionUser(localSession);
+      return localSession;
+    }
+    return null;
+  });
+  const [authLoading, setAuthLoading] = useState<boolean>(() => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return false;
+    }
+    return !getStoredSessionUser();
+  });
   const [authError, setAuthError] = useState<AuthErrorInfo | null>(null);
   const [dataLoading, setDataLoading] = useState(false);
 
@@ -569,6 +592,8 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const activeUid = activeUser?.uid || '';
   const isLocalOfflineSession = Boolean(activeUser?.isLocalOnly);
+  const activeUserRef = useRef<OfflineSessionUser | null>(activeUser);
+  activeUserRef.current = activeUser;
 
   // Live snapshot ref so synchronous/rapid mutations never lose concurrent edits
   const workspaceRef = useRef<WorkspaceSnapshot>({
@@ -889,6 +914,12 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   useEffect(() => {
     let mounted = true;
 
+    const authFallbackTimer = window.setTimeout(() => {
+      if (mounted) {
+        setAuthLoading(false);
+      }
+    }, 1500);
+
     if (navigator.onLine) {
       getRedirectResult(auth).catch((err) => {
         if (!mounted) return;
@@ -901,8 +932,10 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       if (!mounted) return;
+      window.clearTimeout(authFallbackTimer);
 
       if (fbUser) {
+        setExplicitSignOut(false);
         const nextSession: OfflineSessionUser = {
           uid: fbUser.uid,
           email: fbUser.email || '',
@@ -917,7 +950,9 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           localGuest.jobs.length > 0 ||
           localGuest.tasks.length > 0 ||
           localGuest.notes.length > 0 ||
-          localGuest.reminders.length > 0;
+          localGuest.reminders.length > 0 ||
+          localGuest.activity.length > 0 ||
+          Boolean(localGuest.preferences);
 
         if (hasGuestData) {
           const cloudLocal = await loadWorkspaceSnapshot(fbUser.uid);
@@ -954,13 +989,30 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               nextOps = enqueueSyncOp(nextOps, { collection: 'reminders', docId: r.id, kind: 'create' });
             }
           }
+          const existingActIds = new Set(cloudLocal.activity.map((a) => a.id));
+          const mergedActivity = [...cloudLocal.activity];
+          for (const a of localGuest.activity) {
+            if (!existingActIds.has(a.id)) {
+              mergedActivity.push({ ...a, uid: fbUser.uid });
+              nextOps = enqueueSyncOp(nextOps, { collection: 'activity', docId: a.id, kind: 'create' });
+            }
+          }
+          mergedActivity.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+
+          let mergedPreferences = cloudLocal.preferences;
+          if (!mergedPreferences && localGuest.preferences) {
+            mergedPreferences = { ...localGuest.preferences, uid: fbUser.uid };
+            nextOps = enqueueSyncOp(nextOps, { collection: 'preferences', docId: 'main', kind: 'create' });
+          }
 
           await saveWorkspaceSnapshot(fbUser.uid, {
             ...cloudLocal,
+            preferences: mergedPreferences,
             jobs: mergedJobs,
             tasks: mergedTasks,
             notes: mergedNotes,
             reminders: mergedReminders,
+            activity: mergedActivity,
             pendingOps: nextOps,
           });
           await deleteWorkspaceSnapshot(LOCAL_OFFLINE_UID);
@@ -974,9 +1026,19 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       } else {
         setFirebaseUser(null);
         const stored = getStoredSessionUser();
-        // If offline with a previous session OR explicitly using local offline workspace, keep user inside app
+        // Keep user inside workspace if offline with a previous/local session or using local-only mode
         if (stored && (!navigator.onLine || stored.isLocalOnly)) {
           setSessionUser(stored);
+        } else if (!stored && !navigator.onLine && !getExplicitSignOut()) {
+          const localSession: OfflineSessionUser = {
+            uid: LOCAL_OFFLINE_UID,
+            email: '',
+            displayName: 'Creator',
+            photoURL: '',
+            isLocalOnly: true,
+          };
+          setStoredSessionUser(localSession);
+          setSessionUser(localSession);
         } else {
           setSessionUser(null);
           setProfile(null);
@@ -998,6 +1060,7 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     return () => {
       mounted = false;
+      window.clearTimeout(authFallbackTimer);
       unsub();
     };
   }, []);
@@ -1011,14 +1074,15 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     loadWorkspaceSnapshot(activeUid).then((snap) => {
       if (cancelled) return;
 
+      const currentUser = activeUserRef.current;
       // Ensure local-only or offline-cached users always have an operable profile
       let resolvedProfile = snap.profile;
-      if (!resolvedProfile && isLocalOfflineSession) {
+      if (!resolvedProfile && (isLocalOfflineSession || !navigator.onLine || !firebaseUser)) {
         resolvedProfile = {
           uid: activeUid,
-          email: '',
-          displayName: 'Creator',
-          photoURL: '',
+          email: currentUser?.email || '',
+          displayName: currentUser?.displayName || 'Creator',
+          photoURL: currentUser?.photoURL || '',
           onboardingComplete: true,
         };
       }
@@ -1397,11 +1461,13 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     );
   }, [pendingOps.length, pendingCollections]);
 
+  const needsCloudSignIn = Boolean(activeUser && !firebaseUser);
+
   const syncStatus: SyncStatus = useMemo(() => {
-    if (!isOnline || isLocalOfflineSession) return 'offline';
+    if (!isOnline || isLocalOfflineSession || !firebaseUser) return 'offline';
     if (hasPendingSync || isReconnectingSync) return 'syncing';
     return 'online-synced';
-  }, [isOnline, isLocalOfflineSession, hasPendingSync, isReconnectingSync]);
+  }, [isOnline, isLocalOfflineSession, firebaseUser, hasPendingSync, isReconnectingSync]);
 
   const logActivity = useCallback(
     async (jobId: string, jobName: string, action: string, detail: string) => {
@@ -1473,9 +1539,11 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const enterOfflineWorkspace = useCallback(async () => {
+    setExplicitSignOut(false);
     const existing = getStoredSessionUser();
     if (existing && !navigator.onLine) {
       setSessionUser(existing);
+      setAuthLoading(false);
       return;
     }
     const localSession: OfflineSessionUser = {
@@ -1488,9 +1556,11 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setStoredSessionUser(localSession);
     setSessionUser(localSession);
     setAuthError(null);
+    setAuthLoading(false);
   }, []);
 
   const signOut = useCallback(async () => {
+    setExplicitSignOut(true);
     setStoredSessionUser(null);
     setSessionUser(null);
     if (firebaseUser) {
@@ -2471,12 +2541,18 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const needsOnboarding = Boolean(
-    activeUser && !isLocalOfflineSession && profileLoaded && !profile?.onboardingComplete
+    activeUser &&
+      !isLocalOfflineSession &&
+      Boolean(firebaseUser) &&
+      isOnline &&
+      profileLoaded &&
+      !profile?.onboardingComplete
   );
 
   const value: TemPadContextValue = {
     user: activeUser,
     isLocalOfflineSession,
+    needsCloudSignIn,
     authLoading,
     authError,
     dataLoading,

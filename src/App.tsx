@@ -98,6 +98,8 @@ const WorkspaceShell: React.FC = () => {
     updatePreferences,
     syncStatus,
     hasPendingSync,
+    needsCloudSignIn,
+    isOnline,
     activeView,
     setActiveView,
     selectedJobId,
@@ -344,15 +346,21 @@ const WorkspaceShell: React.FC = () => {
             {syncStatus === 'offline' ? (
               <span
                 title={
-                  hasPendingSync
-                    ? 'Offline — changes saved on this device and will sync automatically when online'
-                    : 'Offline — all local data remains accessible'
+                  needsCloudSignIn && isOnline
+                    ? 'Saved locally on this device — sign in with Google to sync across devices'
+                    : hasPendingSync
+                      ? 'Offline — changes saved on this device and will sync automatically when online'
+                      : 'Offline ready — all workspace features work without internet'
                 }
                 className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-600 dark:text-amber-400"
               >
                 <CloudOff className="h-3.5 w-3.5 shrink-0" />
                 <span className="hidden sm:inline">
-                  {hasPendingSync ? 'Offline · Saved locally' : 'Offline'}
+                  {needsCloudSignIn && isOnline
+                    ? 'Local mode'
+                    : hasPendingSync
+                      ? 'Offline · Saved locally'
+                      : 'Offline'}
                 </span>
               </span>
             ) : syncStatus === 'syncing' ? (

@@ -64,12 +64,13 @@ async function startServer() {
     app.use(
       express.static(distDir, {
         setHeaders(res, filePath) {
-          if (
-            filePath.endsWith(`${path.sep}sw.js`) ||
+          if (filePath.endsWith(`${path.sep}sw.js`)) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          } else if (
             filePath.endsWith(`${path.sep}manifest.webmanifest`) ||
             filePath.endsWith(`${path.sep}index.html`)
           ) {
-            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
           }
         },
       })
@@ -77,6 +78,7 @@ async function startServer() {
     app.get('*', (_req, res) => {
       const indexHtml = path.join(distDir, 'index.html');
       if (fs.existsSync(indexHtml)) {
+        res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
         res.sendFile(indexHtml);
       } else {
         res.status(404).send('Build output not found');

@@ -24,9 +24,7 @@ import { useSEO } from './hooks/useSEO';
 import type { Job, Reminder, StickyNote } from './types/tempad';
 
 import { AuthScreen } from './components/AuthScreen';
-const OnboardingScreen = lazy(() =>
-  import('./components/OnboardingScreen').then((m) => ({ default: m.OnboardingScreen }))
-);
+import { OnboardingScreen } from './components/OnboardingScreen';
 const JobModal = lazy(() =>
   import('./components/JobModal').then((m) => ({ default: m.JobModal }))
 );

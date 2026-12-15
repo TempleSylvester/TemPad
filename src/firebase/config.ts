@@ -122,7 +122,7 @@ async function testConnection() {
 if (typeof window !== 'undefined') {
   window.setTimeout(() => {
     void testConnection();
-  }, 1500);
+  }, 3000);
 } else {
   void testConnection();
 }

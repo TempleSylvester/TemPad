@@ -95,6 +95,8 @@ function upsertLink(rel: string, href: string) {
   el.setAttribute('href', href);
 }
 
+const OFFICIAL_APP_ORIGIN = 'https://tem-pad.vercel.app';
+
 export function useSEO(options: {
   isAuthenticated: boolean;
   activeView: AppView;
@@ -103,10 +105,13 @@ export function useSEO(options: {
   const { isAuthenticated, activeView, hasSelectedJob } = options;
 
   useEffect(() => {
-    const origin = window.location.origin;
     const basePath = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');
-    const canonicalUrl = `${origin}${window.location.pathname}`;
-    const ogImageUrl = `${origin}${basePath}og-image.png`;
+    const canonicalPath =
+      basePath !== '/' && window.location.pathname.startsWith(basePath)
+        ? `/${window.location.pathname.slice(basePath.length)}`
+        : window.location.pathname;
+    const canonicalUrl = `${OFFICIAL_APP_ORIGIN}${canonicalPath}`;
+    const ogImageUrl = `${OFFICIAL_APP_ORIGIN}/og-image.png`;
 
     const meta: ViewSEOConfig = !isAuthenticated
       ? PUBLIC_SEO

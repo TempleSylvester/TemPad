@@ -2,7 +2,12 @@
 import { clientsClaim } from 'workbox-core';
 import { CacheableResponsePlugin } from 'workbox-cacheable-response';
 import { ExpirationPlugin } from 'workbox-expiration';
-import { cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute } from 'workbox-precaching';
+import {
+  cleanupOutdatedCaches,
+  createHandlerBoundToURL,
+  matchPrecache,
+  precacheAndRoute,
+} from 'workbox-precaching';
 import { NavigationRoute, registerRoute } from 'workbox-routing';
 import { CacheFirst, NetworkFirst, StaleWhileRevalidate } from 'workbox-strategies';
 
@@ -97,7 +102,23 @@ void sw.skipWaiting();
 const BASE_URL = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');
 const withBase = (rel: string) => `${BASE_URL}${rel.replace(/^\/+/, '')}`;
 
-const wbManifest = self.__WB_MANIFEST || [];
+const rawManifest = self.__WB_MANIFEST || [];
+const dedupedManifestMap = new Map<string, PrecacheEntry | string>();
+for (const entry of rawManifest) {
+  const url = (typeof entry === 'string' ? entry : entry.url).replace(/^\.\//, '');
+  const existing = dedupedManifestMap.get(url);
+  if (!existing) {
+    dedupedManifestMap.set(url, entry);
+  } else if (
+    typeof existing !== 'string' &&
+    !existing.revision &&
+    typeof entry !== 'string' &&
+    entry.revision
+  ) {
+    dedupedManifestMap.set(url, entry);
+  }
+}
+const wbManifest = Array.from(dedupedManifestMap.values());
 precacheAndRoute(wbManifest);
 cleanupOutdatedCaches();
 
@@ -114,10 +135,26 @@ const denylist = [
 ];
 
 if (hasPrecachedIndex) {
+  const boundIndexHandler = createHandlerBoundToURL(withBase('index.html'));
   registerRoute(
-    new NavigationRoute(createHandlerBoundToURL(withBase('index.html')), {
-      denylist,
-    })
+    new NavigationRoute(
+      async (options) => {
+        try {
+          return await boundIndexHandler(options);
+        } catch {
+          const fallback =
+            (await matchPrecache(withBase('index.html'))) ||
+            (await matchPrecache('index.html')) ||
+            (await caches.match(withBase('index.html'), { ignoreSearch: true })) ||
+            (await caches.match('index.html', { ignoreSearch: true }));
+          if (fallback) return fallback;
+          return fetch(options.request);
+        }
+      },
+      {
+        denylist,
+      }
+    )
   );
 } else {
   const devNavStrategy = new NetworkFirst({

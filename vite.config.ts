@@ -5,7 +5,7 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-const DEFAULT_APP_URL = 'https://ais-pre-bxyjirbajxmeena4sphqzh-191331884575.europe-west1.run.app';
+const DEFAULT_APP_URL = 'https://tem-pad.vercel.app';
 
 function normalizeOrigin(raw?: string): string | null {
   const trimmed = raw?.trim();
@@ -36,7 +36,6 @@ function resolveAppUrl(): string {
   return (
     normalizeOrigin(process.env.APP_URL) ||
     normalizeOrigin(process.env.VERCEL_PROJECT_PRODUCTION_URL) ||
-    normalizeOrigin(process.env.VERCEL_URL) ||
     DEFAULT_APP_URL
   );
 }
@@ -56,15 +55,8 @@ export default defineConfig(() => {
         srcDir: 'src',
         filename: 'sw.ts',
         registerType: 'autoUpdate',
-        includeAssets: [
-          'favicon.ico',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-          'og-image.png',
-          'assets/aistudio/TemPad_Neon_Checkmark_Icon_af183147.png',
-        ],
+        includeAssets: [],
+        includeManifestIcons: false,
         manifest: {
           id: basePath,
           name: 'TemPad',
@@ -100,8 +92,8 @@ export default defineConfig(() => {
         },
         injectManifest: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,webmanifest}'],
-          globIgnores: ['404.html'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['404.html', 'assets/aistudio/image_*.png'],
         },
         devOptions: {
           enabled: true,

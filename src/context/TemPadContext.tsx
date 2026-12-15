@@ -1005,9 +1005,10 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         hasPendingRedirect = false;
       }
 
-      if (hasPendingRedirect) {
+      const storedUser = getStoredSessionUser();
+      if (hasPendingRedirect || !storedUser || storedUser.isLocalOnly) {
         getRedirectResult(auth).catch((err) => {
-          if (!mounted) return;
+          if (!mounted || !hasPendingRedirect) return;
           const code = getFirebaseErrorCode(err);
           if (code === 'auth/network-request-failed' || !navigator.onLine) return;
           const formatted = formatAuthError(err);

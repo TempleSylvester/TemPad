@@ -1,13 +1,15 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ShieldCheck, Sun, Moon, Monitor, ArrowRight, Copy, Check, ExternalLink, CloudOff } from 'lucide-react';
 import { useTemPad } from '../context/TemPadContext';
 import { firebaseProjectId } from '../firebase/config';
 
-const LOGO_URL = '/assets/aistudio/TemPad_Neon_Checkmark_Icon_af183147.png';
+const BASE_URL = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');
+const LOGO_URL = `${BASE_URL}assets/aistudio/TemPad_Neon_Checkmark_Icon_af183147.png`;
 
 export const AuthScreen: React.FC = () => {
   const { signInWithGoogle, enterOfflineWorkspace, isOnline, authError, preferences, updatePreferences } = useTemPad();
   const [signingIn, setSigningIn] = useState(false);
+  const [slowSignIn, setSlowSignIn] = useState(false);
   const [localError, setLocalError] = useState('');
   const [copiedHost, setCopiedHost] = useState(false);
 
@@ -15,6 +17,15 @@ export const AuthScreen: React.FC = () => {
   const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
   const displayError = authError?.message || localError;
   const firebaseAuthSettingsUrl = `https://console.firebase.google.com/project/${firebaseProjectId}/authentication/settings`;
+
+  useEffect(() => {
+    if (!signingIn) {
+      setSlowSignIn(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setSlowSignIn(true), 3500);
+    return () => window.clearTimeout(timer);
+  }, [signingIn]);
 
   const handleSignIn = async (useRedirect = false) => {
     setLocalError('');
@@ -123,7 +134,13 @@ export const AuthScreen: React.FC = () => {
             </div>
 
             {displayError && (
-              <div className="mt-5 rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-3 text-xs text-red-700 dark:text-red-300 space-y-2.5">
+              <div
+                className={`mt-5 rounded-xl border px-3.5 py-3 text-xs space-y-2.5 ${
+                  authError?.code === 'auth/popup-blocked' && isInIframe
+                    ? 'bg-amber-500/10 border-amber-500/35 text-amber-800 dark:text-amber-200'
+                    : 'bg-red-500/10 border-red-500/30 text-red-700 dark:text-red-300'
+                }`}
+              >
                 <p className="leading-relaxed">{displayError}</p>
 
                 {authError?.code === 'auth/unauthorized-domain' && currentHost && (
@@ -215,6 +232,31 @@ export const AuthScreen: React.FC = () => {
                   </span>
                   {!signingIn && <ArrowRight className="h-4 w-4" />}
                 </button>
+
+                {signingIn && slowSignIn && (
+                  <div className="mt-2.5 flex items-center justify-center">
+                    {isInIframe ? (
+                      <a
+                        href={typeof window !== 'undefined' ? window.location.href : '/'}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#299E49] dark:text-[#62E66B] hover:underline"
+                      >
+                        <span>Popup taking long? Open in new tab</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleSignIn(true)}
+                        className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#299E49] dark:text-[#62E66B] hover:underline cursor-pointer"
+                      >
+                        <span>Taking long? Use instant full-page sign-in</span>
+                        <ArrowRight className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 <button
                   type="button"
@@ -366,7 +408,7 @@ export const AuthScreen: React.FC = () => {
           <a href="#features" className="hover:text-[#18211B] dark:hover:text-[#F2F5F2]">Features</a>
           <a href="#workflow" className="hover:text-[#18211B] dark:hover:text-[#F2F5F2]">Workflow</a>
           <a href="#faq" className="hover:text-[#18211B] dark:hover:text-[#F2F5F2]">FAQ</a>
-          <a href="/sitemap.xml" className="hover:text-[#18211B] dark:hover:text-[#F2F5F2]">Sitemap</a>
+          <a href={`${BASE_URL}sitemap.xml`} className="hover:text-[#18211B] dark:hover:text-[#F2F5F2]">Sitemap</a>
         </div>
       </footer>
     </div>

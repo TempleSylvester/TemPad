@@ -316,14 +316,17 @@ async function fireSystemNotification(
       isDayBasedRecurrence(Number(reminderMeta?.repeatIntervalMinutes) || 0)
   );
 
+  const basePath = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');
+  const withBase = (rel: string) => `${basePath}${rel.replace(/^\/+/, '')}`;
+
   const options: NotificationOptions & {
     renotify?: boolean;
     vibrate?: number[];
     actions?: { action: string; title: string }[];
   } = {
     body,
-    icon: '/pwa-192x192.png',
-    badge: '/pwa-192x192.png',
+    icon: withBase('pwa-192x192.png'),
+    badge: withBase('pwa-192x192.png'),
     tag,
     renotify: true,
     requireInteraction: true,
@@ -336,10 +339,10 @@ async function fireSystemNotification(
       repeatEnabled: Boolean(reminderMeta?.repeatEnabled),
       repeatIntervalMinutes: Number(reminderMeta?.repeatIntervalMinutes) || 0,
       url: reminderMeta?.reminderId
-        ? `/?view=reminders&reminder=${encodeURIComponent(reminderMeta.reminderId)}${
+        ? withBase(`?view=reminders&reminder=${encodeURIComponent(reminderMeta.reminderId)}${
             reminderMeta.jobId ? `&jobId=${encodeURIComponent(reminderMeta.jobId)}` : ''
-          }`
-        : '/',
+          }`)
+        : basePath,
     },
     ...(reminderMeta?.reminderId
       ? {
@@ -894,14 +897,14 @@ export function useReminderNotifications(
         const msg =
           errJson.error ||
           (keyResp.status === 404
-            ? 'Push API endpoint (/api/push/vapid-public-key) was not found on this server.'
+            ? 'Background Push server is not available on static hosting (such as GitHub Pages). On-device local reminder alarms still work offline.'
             : `Background push service returned HTTP ${keyResp.status}. Check that VAPID environment variables and backend endpoints are deployed.`);
         setPushError(msg);
         return { ok: false, error: msg };
       }
       if (!contentType.includes('application/json')) {
         const msg =
-          'Push API returned an unexpected non-JSON response. Make sure the /api/push endpoints are running.';
+          'Background Push server endpoints are unavailable on this host. On-device local reminder alarms still work offline.';
         setPushError(msg);
         return { ok: false, error: msg };
       }
@@ -1096,8 +1099,15 @@ export function useReminderNotifications(
     }
 
     if (!res.ok) {
-      const errJson = (await res.json().catch(() => ({}))) as { error?: string };
-      const msg = errJson.error || 'Failed to send test push.';
+      const contentType = res.headers.get('content-type') || '';
+      const errJson = contentType.includes('application/json')
+        ? ((await res.json().catch(() => ({}))) as { error?: string })
+        : {};
+      const msg =
+        errJson.error ||
+        (res.status === 404 || !contentType.includes('application/json')
+          ? 'Background Push server is not available on static hosting (such as GitHub Pages). On-device local reminder alarms still work offline.'
+          : 'Failed to send test push.');
       setPushError(msg);
       return { ok: false, error: msg };
     }

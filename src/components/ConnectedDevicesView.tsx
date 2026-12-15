@@ -13,6 +13,8 @@ export const ConnectedDevicesView: React.FC = () => {
     hasPendingSync,
     needsCloudSignIn,
     isOnline,
+    syncErrorMessage,
+    retrySync,
     signInWithGoogle,
     lastSyncedAt,
     preferences,
@@ -59,7 +61,7 @@ export const ConnectedDevicesView: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 self-start">
-            {needsCloudSignIn && isOnline && (
+            {needsCloudSignIn && isOnline ? (
               <button
                 type="button"
                 onClick={() => signInWithGoogle()}
@@ -68,7 +70,16 @@ export const ConnectedDevicesView: React.FC = () => {
                 <Cloud className="h-3.5 w-3.5" />
                 Sign in to Sync
               </button>
-            )}
+            ) : isOnline ? (
+              <button
+                type="button"
+                onClick={() => void retrySync()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#299E49]/40 dark:border-[#62E66B]/40 bg-[#299E49]/10 dark:bg-[#62E66B]/12 px-3 py-1.5 text-xs font-semibold text-[#299E49] dark:text-[#62E66B] hover:bg-[#299E49]/15 dark:hover:bg-[#62E66B]/20 transition cursor-pointer"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+                Sync Now
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={signOut}
@@ -79,6 +90,11 @@ export const ConnectedDevicesView: React.FC = () => {
             </button>
           </div>
         </div>
+        {syncErrorMessage && (
+          <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-700 dark:text-amber-300">
+            {syncErrorMessage}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[#DCE3DE] dark:border-[#343B36] text-xs">
           <div>

@@ -23,9 +23,7 @@ import { ToastContainer } from './components/ToastContainer';
 import { useSEO } from './hooks/useSEO';
 import type { Job, Reminder, StickyNote } from './types/tempad';
 
-const AuthScreen = lazy(() =>
-  import('./components/AuthScreen').then((m) => ({ default: m.AuthScreen }))
-);
+import { AuthScreen } from './components/AuthScreen';
 const OnboardingScreen = lazy(() =>
   import('./components/OnboardingScreen').then((m) => ({ default: m.OnboardingScreen }))
 );
@@ -87,7 +85,7 @@ const ScreenLoadingFallback: React.FC = () => (
   </div>
 );
 
-const LOGO_URL = '/assets/aistudio/TemPad_Neon_Checkmark_Icon_af183147.png';
+const LOGO_URL = `${(import.meta.env.BASE_URL || '/').replace(/\/?$/, '/')}assets/aistudio/TemPad_Neon_Checkmark_Icon_af183147.png`;
 
 const WorkspaceShell: React.FC = () => {
   const {
@@ -100,6 +98,9 @@ const WorkspaceShell: React.FC = () => {
     hasPendingSync,
     needsCloudSignIn,
     isOnline,
+    syncErrorMessage,
+    retrySync,
+    signInWithGoogle,
     activeView,
     setActiveView,
     selectedJobId,
@@ -344,41 +345,61 @@ const WorkspaceShell: React.FC = () => {
 
           <div className="flex items-center gap-2 shrink-0">
             {syncStatus === 'offline' ? (
-              <span
+              <button
+                type="button"
+                onClick={() => {
+                  if (needsCloudSignIn && isOnline) {
+                    void signInWithGoogle();
+                  } else {
+                    void retrySync();
+                  }
+                }}
                 title={
                   needsCloudSignIn && isOnline
-                    ? 'Saved locally on this device — sign in with Google to sync across devices'
+                    ? 'Saved locally on this device — click to sign in with Google and sync across devices'
                     : hasPendingSync
                       ? 'Offline — changes saved on this device and will sync automatically when online'
                       : 'Offline ready — all workspace features work without internet'
                 }
-                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-600 dark:text-amber-400"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-600 dark:text-amber-400 hover:bg-amber-500/15 transition cursor-pointer"
               >
                 <CloudOff className="h-3.5 w-3.5 shrink-0" />
                 <span className="hidden sm:inline">
                   {needsCloudSignIn && isOnline
-                    ? 'Local mode'
+                    ? 'Sign in to sync'
                     : hasPendingSync
                       ? 'Offline · Saved locally'
                       : 'Offline'}
                 </span>
-              </span>
+              </button>
             ) : syncStatus === 'syncing' ? (
-              <span
-                title="Synchronizing changes in the background..."
-                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-600 dark:text-amber-400"
+              <button
+                type="button"
+                onClick={() => void retrySync()}
+                title={syncErrorMessage || 'Syncing changes — click to retry now'}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+                  syncErrorMessage
+                    ? 'border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500/15'
+                    : 'border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400 hover:bg-amber-500/15'
+                }`}
               >
-                <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                <span className="hidden sm:inline">Syncing...</span>
-              </span>
+                <RefreshCw
+                  className={`h-3.5 w-3.5 shrink-0 ${syncErrorMessage ? '' : 'animate-spin'}`}
+                />
+                <span className="hidden sm:inline">
+                  {syncErrorMessage ? 'Retry sync' : 'Syncing...'}
+                </span>
+              </button>
             ) : (
-              <span
-                title="Online and synced"
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#DCE3DE] dark:border-[#343B36] bg-[#F6F8F6] dark:bg-[#1B201D] px-2.5 py-1 text-xs font-medium text-[#299E49] dark:text-[#62E66B]"
+              <button
+                type="button"
+                onClick={() => void retrySync()}
+                title="Online and synced — click to refresh sync"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#DCE3DE] dark:border-[#343B36] bg-[#F6F8F6] dark:bg-[#1B201D] px-2.5 py-1 text-xs font-medium text-[#299E49] dark:text-[#62E66B] hover:border-[#299E49] dark:hover:border-[#62E66B] transition cursor-pointer"
               >
                 <Cloud className="h-3.5 w-3.5 shrink-0" />
                 <span className="hidden sm:inline">Synced</span>
-              </span>
+              </button>
             )}
 
             <button

@@ -104,8 +104,9 @@ export function useSEO(options: {
 
   useEffect(() => {
     const origin = window.location.origin;
+    const basePath = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');
     const canonicalUrl = `${origin}${window.location.pathname}`;
-    const ogImageUrl = `${origin}/og-image.png`;
+    const ogImageUrl = `${origin}${basePath}og-image.png`;
 
     const meta: ViewSEOConfig = !isAuthenticated
       ? PUBLIC_SEO

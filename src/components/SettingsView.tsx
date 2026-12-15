@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -72,6 +72,13 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
   const [displayName, setDisplayName] = useState(profile?.displayName || '');
   const [photoURL, setPhotoURL] = useState(profile?.photoURL || '');
   const [savingProfile, setSavingProfile] = useState(false);
+
+  useEffect(() => {
+    if (!savingProfile && profile) {
+      setDisplayName(profile.displayName || '');
+      setPhotoURL(profile.photoURL || '');
+    }
+  }, [profile, savingProfile]);
 
   const [pendingImportText, setPendingImportText] = useState<string | null>(null);
   const [confirmClearCache, setConfirmClearCache] = useState(false);
@@ -986,7 +993,15 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
                 onClick={async () => {
                   const text = pendingImportText;
                   setPendingImportText(null);
-                  await importBackupJSON(text, 'merge');
+                  try {
+                    await importBackupJSON(text, 'merge');
+                  } catch (err) {
+                    showToast({
+                      type: 'error',
+                      title: 'Could not restore backup',
+                      description: err instanceof Error ? err.message : undefined,
+                    });
+                  }
                 }}
                 className="flex-1 rounded-xl bg-[#299E49] dark:bg-[#62E66B] px-4 py-2.5 text-xs font-semibold text-white dark:text-[#080B09] cursor-pointer"
               >
@@ -997,7 +1012,15 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
                 onClick={async () => {
                   const text = pendingImportText;
                   setPendingImportText(null);
-                  await importBackupJSON(text, 'replace');
+                  try {
+                    await importBackupJSON(text, 'replace');
+                  } catch (err) {
+                    showToast({
+                      type: 'error',
+                      title: 'Could not restore backup',
+                      description: err instanceof Error ? err.message : undefined,
+                    });
+                  }
                 }}
                 className="flex-1 rounded-xl bg-red-600 px-4 py-2.5 text-xs font-semibold text-white cursor-pointer"
               >

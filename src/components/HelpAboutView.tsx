@@ -1,7 +1,7 @@
 import React from 'react';
 import { Cloud, Lock, Smartphone, Zap } from 'lucide-react';
 
-const LOGO_URL = '/assets/aistudio/TemPad_Neon_Checkmark_Icon_af183147.png';
+const LOGO_URL = `${(import.meta.env.BASE_URL || '/').replace(/\/?$/, '/')}assets/aistudio/TemPad_Neon_Checkmark_Icon_af183147.png`;
 
 export const HelpAboutView: React.FC = () => {
   return (

@@ -3,7 +3,7 @@ import { Download, Share, X } from 'lucide-react';
 import { useTemPad } from '../context/TemPadContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
-const LOGO_URL = '/assets/aistudio/TemPad_Neon_Checkmark_Icon_af183147.png';
+const LOGO_URL = `${(import.meta.env.BASE_URL || '/').replace(/\/?$/, '/')}assets/aistudio/TemPad_Neon_Checkmark_Icon_af183147.png`;
 
 interface InstallPromptModalProps {
   sessionDismissed: boolean;

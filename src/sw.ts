@@ -94,19 +94,29 @@ const SW_CONFIG_KEY = '__tempad_sw_config__';
 clientsClaim();
 void sw.skipWaiting();
 
+const BASE_URL = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');
+const withBase = (rel: string) => `${BASE_URL}${rel.replace(/^\/+/, '')}`;
+
 const wbManifest = self.__WB_MANIFEST || [];
 precacheAndRoute(wbManifest);
 cleanupOutdatedCaches();
 
 const hasPrecachedIndex = wbManifest.some((entry) => {
   const url = typeof entry === 'string' ? entry : entry.url;
-  return url === '/index.html' || url === 'index.html';
+  return url === 'index.html' || url === withBase('index.html') || url === '/index.html';
 });
+
+const escapedBase = BASE_URL.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const denylist = [
+  /^\/api\//,
+  new RegExp(`^(?:\\/|${escapedBase})(?:robots\\.txt|sitemap\\.xml)$`),
+  /^\/__\/.*/,
+];
 
 if (hasPrecachedIndex) {
   registerRoute(
-    new NavigationRoute(createHandlerBoundToURL('/index.html'), {
-      denylist: [/^\/api\//, /^\/(?:robots\.txt|sitemap\.xml)$/, /^\/__\/.*/],
+    new NavigationRoute(createHandlerBoundToURL(withBase('index.html')), {
+      denylist,
     })
   );
 } else {
@@ -125,10 +135,14 @@ if (hasPrecachedIndex) {
           // Serve cached root shell when offline
         }
         const cache = await caches.open('tempad-pages-cache');
-        return (await cache.match('/')) || Response.error();
+        return (
+          (await cache.match(options.request, { ignoreSearch: true })) ||
+          (await cache.match(BASE_URL, { ignoreSearch: true })) ||
+          Response.error()
+        );
       },
       {
-        denylist: [/^\/api\//, /^\/(?:robots\.txt|sitemap\.xml)$/, /^\/__\/.*/],
+        denylist,
       }
     )
   );
@@ -149,7 +163,7 @@ registerRoute(
     request.method === 'GET' &&
     !url.pathname.startsWith('/api/') &&
     !url.pathname.startsWith('/__/') &&
-    (RUNTIME_ASSET_DESTINATIONS.has(request.destination) || url.pathname === '/manifest.webmanifest'),
+    (RUNTIME_ASSET_DESTINATIONS.has(request.destination) || url.pathname.endsWith('/manifest.webmanifest')),
   hasPrecachedIndex
     ? new StaleWhileRevalidate({
         cacheName: 'tempad-runtime-assets',
@@ -311,13 +325,17 @@ async function showReminderNotification(rem: {
     (rem.isTest ? 'settings' : rem.jobId ? 'jobs' : 'reminders');
 
   const fallbackUrl = rem.isTest
-    ? '/?view=settings'
-    : `/?view=${encodeURIComponent(view)}${
+    ? withBase('?view=settings')
+    : withBase(`?view=${encodeURIComponent(view)}${
         !isTestOrGeneral ? `&reminder=${encodeURIComponent(rem.id)}` : ''
-      }${rem.jobId ? `&jobId=${encodeURIComponent(rem.jobId)}` : ''}`;
+      }${rem.jobId ? `&jobId=${encodeURIComponent(rem.jobId)}` : ''}`);
 
   const targetUrl =
-    typeof rem.url === 'string' && rem.url.startsWith('/') ? rem.url : fallbackUrl;
+    typeof rem.url === 'string' && rem.url.startsWith('/')
+      ? rem.url.startsWith(BASE_URL)
+        ? rem.url
+        : withBase(rem.url)
+      : fallbackUrl;
 
   const displayTitle = isTestOrGeneral
     ? rem.title.startsWith('TemPad')
@@ -327,8 +345,8 @@ async function showReminderNotification(rem: {
 
   await sw.registration.showNotification(displayTitle, {
     body: rem.body || 'Scheduled TemPad reminder',
-    icon: '/pwa-192x192.png',
-    badge: '/pwa-192x192.png',
+    icon: withBase('pwa-192x192.png'),
+    badge: withBase('pwa-192x192.png'),
     tag: rem.tag || `tempad-rem-${rem.id}`,
     renotify: true,
     requireInteraction: true,
@@ -607,7 +625,11 @@ sw.addEventListener('notificationclick', (rawEvent) => {
       }
 
       const targetUrl =
-        typeof data.url === 'string' && data.url.startsWith('/') ? data.url : '/';
+        typeof data.url === 'string' && data.url.startsWith('/')
+          ? data.url.startsWith(BASE_URL)
+            ? data.url
+            : withBase(data.url)
+          : BASE_URL;
       const clientsList = await sw.clients.matchAll({
         type: 'window',
         includeUncontrolled: true,

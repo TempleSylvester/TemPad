@@ -3,7 +3,7 @@ import { ArrowRight, UserCheck, LogOut } from 'lucide-react';
 import { useTemPad } from '../context/TemPadContext';
 import { sanitizeHttpUrl } from '../utils/formatters';
 
-const LOGO_URL = '/assets/aistudio/TemPad_Neon_Checkmark_Icon_af183147.png';
+const LOGO_URL = `${(import.meta.env.BASE_URL || '/').replace(/\/?$/, '/')}assets/aistudio/TemPad_Neon_Checkmark_Icon_af183147.png`;
 
 export const OnboardingScreen: React.FC = () => {
   const { user, saveOnboardingProfile, signOut } = useTemPad();

@@ -24,6 +24,14 @@ function normalizeOrigin(raw?: string): string | null {
   return null;
 }
 
+function normalizeBasePath(raw?: string): string {
+  const trimmed = raw?.trim();
+  if (!trimmed || trimmed === '/') return '/';
+  const withLeading = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  const cleaned = withLeading.replace(/\/+$/, '');
+  return cleaned ? `${cleaned}/` : '/';
+}
+
 function resolveAppUrl(): string {
   return (
     normalizeOrigin(process.env.APP_URL) ||
@@ -35,8 +43,11 @@ function resolveAppUrl(): string {
 
 export default defineConfig(() => {
   const appUrl = resolveAppUrl();
+  const basePath = normalizeBasePath(process.env.VITE_BASE_PATH);
+  const withBase = (rel: string) => `${basePath}${rel.replace(/^\/+/, '')}`;
 
   return {
+    base: basePath,
     plugins: [
       react(),
       tailwindcss(),
@@ -55,7 +66,7 @@ export default defineConfig(() => {
           'assets/aistudio/TemPad_Neon_Checkmark_Icon_af183147.png',
         ],
         manifest: {
-          id: '/',
+          id: basePath,
           name: 'TemPad',
           short_name: 'TemPad',
           description: 'Your work. Your clients. Your space. Personal client management, task tracking, and productivity workspace.',
@@ -63,24 +74,24 @@ export default defineConfig(() => {
           background_color: '#080B09',
           display: 'standalone',
           orientation: 'any',
-          start_url: '/',
-          scope: '/',
+          start_url: basePath,
+          scope: basePath,
           categories: ['productivity', 'business', 'utilities'],
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: withBase('pwa-192x192.png'),
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: withBase('pwa-512x512.png'),
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: withBase('pwa-maskable-512x512.png'),
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -90,6 +101,7 @@ export default defineConfig(() => {
         injectManifest: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,webmanifest}'],
+          globIgnores: ['404.html'],
         },
         devOptions: {
           enabled: true,
@@ -99,7 +111,14 @@ export default defineConfig(() => {
       {
         name: 'inject-app-url-seo',
         transformIndexHtml(html: string): string {
-          return appUrl === DEFAULT_APP_URL ? html : html.split(DEFAULT_APP_URL).join(appUrl);
+          let nextHtml = appUrl === DEFAULT_APP_URL ? html : html.split(DEFAULT_APP_URL).join(appUrl);
+          if (basePath !== '/') {
+            nextHtml = nextHtml
+              .replace('href="/sitemap.xml"', `href="${withBase('sitemap.xml')}"`)
+              .replace('href="/favicon.ico"', `href="${withBase('favicon.ico')}"`)
+              .replace('href="/apple-touch-icon.png"', `href="${withBase('apple-touch-icon.png')}"`);
+          }
+          return nextHtml;
         },
         configureServer(server) {
           if (appUrl === DEFAULT_APP_URL) return;
@@ -120,16 +139,23 @@ export default defineConfig(() => {
           });
         },
         closeBundle(error?: Error): void {
-          if (error || appUrl === DEFAULT_APP_URL) {
+          if (error) {
             return;
           }
           const distDir = path.resolve(import.meta.dirname, 'dist');
-          for (const fileName of ['robots.txt', 'sitemap.xml']) {
-            const targetPath = path.resolve(distDir, fileName);
-            if (fs.existsSync(targetPath)) {
-              const updated = fs.readFileSync(targetPath, 'utf-8').split(DEFAULT_APP_URL).join(appUrl);
-              fs.writeFileSync(targetPath, updated, 'utf-8');
+          if (appUrl !== DEFAULT_APP_URL) {
+            for (const fileName of ['robots.txt', 'sitemap.xml']) {
+              const targetPath = path.resolve(distDir, fileName);
+              if (fs.existsSync(targetPath)) {
+                const updated = fs.readFileSync(targetPath, 'utf-8').split(DEFAULT_APP_URL).join(appUrl);
+                fs.writeFileSync(targetPath, updated, 'utf-8');
+              }
             }
+          }
+          const indexFile = path.resolve(distDir, 'index.html');
+          const fallback404 = path.resolve(distDir, '404.html');
+          if (fs.existsSync(indexFile)) {
+            fs.copyFileSync(indexFile, fallback404);
           }
         },
       },

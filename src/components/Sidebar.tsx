@@ -29,7 +29,7 @@ import {
 } from '../types/tempad';
 import { sanitizeHttpUrl } from '../utils/formatters';
 
-const LOGO_URL = '/assets/aistudio/TemPad_Neon_Checkmark_Icon_af183147.png';
+const LOGO_URL = `${(import.meta.env.BASE_URL || '/').replace(/\/?$/, '/')}assets/aistudio/TemPad_Neon_Checkmark_Icon_af183147.png`;
 
 const NAV_ICONS: Record<NavSectionId, React.ComponentType<{ className?: string }>> = {
   overview: LayoutDashboard,

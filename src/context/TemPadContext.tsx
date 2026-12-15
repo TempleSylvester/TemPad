@@ -529,6 +529,7 @@ interface TemPadContextValue {
   showToast: (toast: Omit<ToastMessage, 'id'>) => void;
   dismissToast: (id: string) => void;
   signInWithGoogle: (options?: { useRedirect?: boolean }) => Promise<void>;
+  switchGoogleAccount: () => Promise<void>;
   enterOfflineWorkspace: () => Promise<void>;
   signOut: () => Promise<void>;
   saveOnboardingProfile: (displayName: string, photoURL?: string) => Promise<void>;
@@ -1666,13 +1667,11 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
       const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
+      const previousUid = activeUserRef.current?.uid || '';
 
-      // Never force prompt=select_account by default so Google skips slow account fetching;
-      // pass login_hint when reconnecting a known email so sign-in completes immediately.
-      const knownEmail = activeUserRef.current?.email;
-      googleProvider.setCustomParameters(
-        knownEmail ? { login_hint: knownEmail } : {}
-      );
+      // Always prompt the Google account chooser so first-time users, signed-out users,
+      // and users switching accounts can freely pick any Google account on the device.
+      googleProvider.setCustomParameters({ prompt: 'select_account' });
 
       const startRedirectSignIn = async () => {
         try {
@@ -1691,6 +1690,36 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const credential = await signInWithPopup(auth, googleProvider);
         const signedInUser = credential?.user;
         if (signedInUser) {
+          const switchedAccount = Boolean(
+            previousUid && previousUid !== LOCAL_OFFLINE_UID && previousUid !== signedInUser.uid
+          );
+          if (switchedAccount) {
+            workspaceRef.current = {
+              profile: null,
+              preferences: null,
+              jobs: [],
+              tasks: [],
+              notes: [],
+              reminders: [],
+              activity: [],
+              devices: [],
+              pendingOps: [],
+              lastSyncedAt: null,
+            };
+            setProfile(null);
+            setProfileLoaded(false);
+            setJobs([]);
+            setTasks([]);
+            setNotes([]);
+            setReminders([]);
+            setActivity([]);
+            setDevices([]);
+            setPendingOps([]);
+            setPendingCollections({});
+            setSelectedJobId(null);
+            setLastSyncedAt(null);
+          }
+
           setExplicitSignOut(false);
           const nextSession: OfflineSessionUser = {
             uid: signedInUser.uid,
@@ -1704,6 +1733,14 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           setFirebaseUser(signedInUser);
           setAuthError(null);
           setAuthLoading(false);
+
+          if (switchedAccount) {
+            showToast({
+              type: 'success',
+              title: 'Switched Google account',
+              description: signedInUser.email || signedInUser.displayName || 'Workspace loaded',
+            });
+          }
         }
       } catch (err) {
         const code = getFirebaseErrorCode(err);
@@ -1729,8 +1766,27 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         throw new Error(formatted.message);
       }
     },
-    []
+    [showToast]
   );
+
+  const switchGoogleAccount = useCallback(async () => {
+    if (!navigator.onLine) {
+      showToast({
+        type: 'warning',
+        title: 'Internet required to switch accounts',
+        description: 'Connect to the internet to choose another Google account.',
+      });
+      return;
+    }
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to switch Google account.';
+      if (!msg.toLowerCase().includes('closed before finishing')) {
+        showToast({ type: 'error', title: 'Could not switch account', description: msg });
+      }
+    }
+  }, [signInWithGoogle, showToast]);
 
   const retrySync = useCallback(async () => {
     if (!navigator.onLine) {
@@ -1783,9 +1839,22 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setExplicitSignOut(true);
     setStoredSessionUser(null);
     setSessionUser(null);
+    setFirebaseUser(null);
     if (firebaseUser) {
       await firebaseSignOut(auth).catch(() => undefined);
     }
+    workspaceRef.current = {
+      profile: null,
+      preferences: null,
+      jobs: [],
+      tasks: [],
+      notes: [],
+      reminders: [],
+      activity: [],
+      devices: [],
+      pendingOps: [],
+      lastSyncedAt: null,
+    };
     setProfile(null);
     setProfileLoaded(false);
     setJobs([]);
@@ -1795,6 +1864,10 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setActivity([]);
     setDevices([]);
     setPendingOps([]);
+    setPendingCollections({});
+    setLastSyncedAt(null);
+    setSyncErrorMessage(null);
+    setAuthError(null);
     setSelectedJobId(null);
     showToast({ type: 'info', title: 'Signed out of TemPad' });
   }, [firebaseUser, showToast]);
@@ -2808,6 +2881,7 @@ export const TemPadProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     showToast,
     dismissToast,
     signInWithGoogle,
+    switchGoogleAccount,
     enterOfflineWorkspace,
     signOut,
     saveOnboardingProfile,

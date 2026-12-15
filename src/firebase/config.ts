@@ -9,17 +9,24 @@ import {
   type Auth,
 } from 'firebase/auth';
 import {
+  disableNetwork,
   doc,
+  enableNetwork,
   getDocFromServer,
   getFirestore,
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
+  setLogLevel,
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
+
+// Silence Firestore's noisy internal retry console.error logs during offline launches or
+// transient WebChannel fallbacks; app-level errors are handled cleanly via handleFirestoreError.
+setLogLevel('silent');
 
 let dbInstance: Firestore;
 try {
@@ -29,11 +36,24 @@ try {
       localCache: persistentLocalCache({
         tabManager: persistentMultipleTabManager(),
       }),
+      experimentalAutoDetectLongPolling: true,
     },
     firebaseConfig.firestoreDatabaseId
   );
 } catch {
   dbInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+}
+
+if (typeof window !== 'undefined') {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    void disableNetwork(dbInstance).catch(() => undefined);
+  }
+  window.addEventListener('offline', () => {
+    void disableNetwork(dbInstance).catch(() => undefined);
+  });
+  window.addEventListener('online', () => {
+    void enableNetwork(dbInstance).catch(() => undefined);
+  });
 }
 
 let authInstance: Auth;
@@ -50,6 +70,7 @@ export const db = dbInstance;
 export const auth = authInstance;
 export const firebaseProjectId = firebaseConfig.projectId;
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export enum OperationType {
   CREATE = 'create',
@@ -111,7 +132,6 @@ async function testConnection() {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      // Only log when genuinely online; offline launches operate from IndexedDB
       if (typeof navigator !== 'undefined' && navigator.onLine) {
         console.warn('Firestore connection check skipped or unreachable.');
       }

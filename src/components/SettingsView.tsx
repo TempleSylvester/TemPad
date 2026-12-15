@@ -51,6 +51,7 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
     needsCloudSignIn,
     isOnline,
     signInWithGoogle,
+    switchGoogleAccount,
     profile,
     preferences,
     updateProfile,
@@ -182,19 +183,31 @@ export const SettingsView: React.FC<{ onResetInstallDismissal: () => void }> = (
 
       {/* 1. Profile */}
       <section className="rounded-2xl bg-white dark:bg-[#141715] border border-[#DCE3DE] dark:border-[#343B36] p-5 space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-display text-base font-bold text-[#18211B] dark:text-[#F2F5F2] flex items-center gap-2">
             <User className="h-4 w-4 text-[#299E49] dark:text-[#62E66B]" />
             Profile &amp; Google Account
           </h2>
-          <button
-            type="button"
-            onClick={signOut}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#DCE3DE] dark:border-[#343B36] px-3 py-1.5 text-xs font-medium text-[#18211B] dark:text-[#F2F5F2] hover:bg-[#F6F8F6] dark:hover:bg-[#1B201D] cursor-pointer"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            Sign Out
-          </button>
+          <div className="flex items-center gap-2">
+            {isOnline && !isLocalOfflineSession && !needsCloudSignIn && (
+              <button
+                type="button"
+                onClick={() => void switchGoogleAccount()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#DCE3DE] dark:border-[#343B36] px-3 py-1.5 text-xs font-medium text-[#18211B] dark:text-[#F2F5F2] hover:border-[#299E49] dark:hover:border-[#62E66B] transition cursor-pointer"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Switch Account
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={signOut}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#DCE3DE] dark:border-[#343B36] px-3 py-1.5 text-xs font-medium text-[#18211B] dark:text-[#F2F5F2] hover:bg-[#F6F8F6] dark:hover:bg-[#1B201D] cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sign Out
+            </button>
+          </div>
         </div>
 
         <form onSubmit={handleSaveProfile} className="space-y-3">
